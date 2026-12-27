@@ -1,0 +1,60 @@
+/* Platform boundary: PSP now, optionally a host build later. */
+#ifndef MVPSP_PLAT_H
+#define MVPSP_PLAT_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+/* Buttons, matching PSP_CTRL_* after mapping. */
+enum {
+    PB_UP = 1,
+    PB_DOWN = 2,
+    PB_LEFT = 4,
+    PB_RIGHT = 8,
+    PB_OK = 16,
+    PB_CANCEL = 32,
+    PB_START = 64,
+    PB_MENU = 128,
+    PB_L = 256,
+    PB_R = 512,
+    PB_JUMP = 1024,
+    PB_SHIFT = 2048
+};
+
+void plat_init(void);
+void plat_fpu_quiet(void);      /* every thread: bad float maths must not trap */
+void plat_log(const char *fmt, ...);
+void plat_exit(void);
+
+/* Whole file into memory. Returns 0 on success. */
+int plat_read_file(const char *path, void **data, int *size);
+void plat_free_file(void *data);
+
+uint32_t plat_time_ms(void);
+uint32_t plat_time_us(void);
+uint32_t plat_wall_ms(void);
+int plat_free_mem_kb(void);
+int plat_heap_free_kb(void);
+
+/* Main-thread allocation for large blocks.  When the heap is short they call
+ * the reclaim hook (which drops the least recently used image cache entry and
+ * returns 0 when nothing is left) and try again.  must is 0 while only the
+ * reserve is short and 1 when the allocation itself failed. */
+void plat_set_reclaim(int (*fn)(int must));
+void *plat_alloc(size_t bytes);
+void *plat_realloc(void *p, size_t bytes);
+void plat_vblank(void);
+int plat_buttons(void);
+
+/* Presents an RGB565 buffer scaled to the screen (kept for the render phase). */
+void plat_present_rgb565(const uint16_t *fb, int w, int h);
+
+/* Direct back-buffer access: write 480x272 pixels with the returned stride,
+ * then call plat_end_frame(). Avoids the intermediate 480x272 copy. */
+uint16_t *plat_begin_frame(int *stride);
+void plat_end_frame(void);
+
+unsigned plat_vblank_us(void);   /* time spent waiting for the display so far */
+extern int plat_log_off;        /* for tests that would log too much */
+
+#endif

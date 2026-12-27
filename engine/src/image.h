@@ -1,0 +1,51 @@
+/* RGBA8888 images and a PNG loader (zlib inflate + the five PNG filters).
+ *
+ * MV assets are 8-bit RGB/RGBA, non-interlaced. Paletted images are supported
+ * too because some fan-made tilesets are exported that way. 16-bit samples are
+ * reduced to their high byte.
+ */
+#ifndef MVPSP_IMAGE_H
+#define MVPSP_IMAGE_H
+
+typedef struct {
+    int w;
+    int h;
+    int opaque;        /* 1 when every pixel has alpha 255 */
+    unsigned char *px; /* RGBA, row major */
+} img_t;
+
+img_t *img_new(int w, int h);
+void img_free(img_t *im);
+
+/* Decodes a PNG file. Returns 0 on success, negative on error. */
+int img_load_png(img_t **out, const char *path);
+
+/* Same, but keeps only the first max_h rows (0 = all of them). */
+int img_load_png_rows(img_t **out, const char *path, int max_h);
+
+/* Writes an 8-bit RGBA PNG. Returns 0 on success. */
+int img_save_png(const img_t *im, const char *path);
+
+/* Source-over blit, clipped to both images. */
+void img_blit(img_t *dst, const img_t *src, int sx, int sy, int sw, int sh,
+              int dx, int dy);
+
+/* Nearest-neighbour scaled source-over blit (message faces). */
+void img_blit_scaled(img_t *dst, const img_t *src, int sx, int sy, int sw,
+                     int sh, int dx, int dy, int dw, int dh);
+
+/* Same, with alpha opacity (0..255), horizontal flip and optional additive
+ * blending (MV animation cellules use blend mode 1 for glows). */
+void img_blit_scaled_ex(img_t *dst, const img_t *src, int sx, int sy, int sw,
+                        int sh, int dx, int dy, int dw, int dh, int opacity,
+                        int flip, int additive);
+
+/* Rotated/scaled blit around a destination centre (MV animation cellules).
+ * angle is in degrees, positive clockwise. */
+void img_blit_rot_ex(img_t *dst, const img_t *src, int sx, int sy, int sw,
+                     int sh, int cx, int cy, int dw, int dh, int angle,
+                     int opacity, int flip, int additive);
+
+void img_fill(img_t *dst, int x, int y, int w, int h, unsigned rgba);
+
+#endif

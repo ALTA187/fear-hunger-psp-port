@@ -1,0 +1,396 @@
+#include "plat.h"
+
+#include <pspctrl.h>
+#include <pspdebug.h>
+#include <pspdisplay.h>
+#include <pspge.h>
+#include <pspkernel.h>
+#include <psppower.h>
+#include <psprtc.h>
+
+#include <kubridge.h>
+#include <malloc.h>
+#include <unistd.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define LOG_PATH "log.txt"
+#define FB_WIDTH 512
+
+static FILE *g_log;
+static SceUID g_log_sema = -1;
+static int g_fb_offset;
+static uint16_t *g_fb;
+static int g_log_lines;
+static SceCtrlData g_pad;
+
+static void screen_line(const char *text)
+{
+    if (g_log_lines < 26) {
+        pspDebugScreenSetXY(0, g_log_lines);
+        pspDebugScreenPrintf("%-60s", text);
+        g_log_lines++;
+    }
+}
+
+/* Real hardware stops a thread on invalid operations, x/0 and overflow of
+ * floats unless the thread turns those traps off; PPSSPP never does. */
+void plat_fpu_quiet(void)
+{
+    unsigned v;
+    __asm__ volatile("cfc1 %0, $31" : "=r"(v));
+    v = (v & ~(0x1Fu << 7) & ~(0x3Fu << 12)) | 1u << 24;
+    __asm__ volatile("ctc1 %0, $31" : : "r"(v));
+}
+
+/* --- crash report --------------------------------------------------------- */
+extern char _ftext[], etext[];
+static unsigned g_crash[40] __attribute__((aligned(64)));
+static int g_crash_fd;
+
+static void crash_line(const char *fmt, ...)
+{
+    static char b[256];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(b, sizeof(b), fmt, ap);
+    va_end(ap);
+    if (n > (int)sizeof(b) - 1)
+        n = sizeof(b) - 1;
+    if (g_crash_fd >= 0)
+        sceIoWrite(g_crash_fd, b, (SceSize)n);
+    pspDebugScreenPrintf("%s", b);
+}
+
+/* Runs on the crashed thread; offsets match work/fearhunger.elf. */
+static void crash_report(unsigned *r)
+{
+    unsigned lo = (unsigned)(uintptr_t)_ftext, hi = (unsigned)(uintptr_t)etext;
+    SceKernelThreadInfo ti;
+    memset(&ti, 0, sizeof(ti));
+    ti.size = sizeof(ti);
+    sceKernelReferThreadStatus(sceKernelGetThreadId(), &ti);
+    unsigned st = (unsigned)(uintptr_t)ti.stack;
+    g_crash_fd = sceIoOpen("crash.txt", PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
+    pspDebugScreenInit();
+    crash_line("CRASH thread %s cause %u (%08x)\n", ti.name, r[36] >> 2 & 31, r[36]);
+    crash_line("epc %08x ra %08x bad %08x fcr31 %08x sr %08x\n", r[37], r[31], r[35], r[38], r[32]);
+    crash_line("text %08x..%08x plat_fpu_quiet %08x\n", lo, hi, (unsigned)(uintptr_t)plat_fpu_quiet);
+    crash_line("stack %08x size %x sp %08x\n", st, (unsigned)ti.stackSize, r[29]);
+    for (int i = 0; i < 32; i += 4)
+        crash_line("r%02d %08x %08x %08x %08x\n", i, r[i], r[i + 1], r[i + 2], r[i + 3]);
+    unsigned sp = r[29] & ~3u, end = st + (unsigned)ti.stackSize;
+    int n = 0;
+    if (st && sp >= st)
+        for (; sp < end && n < 40; sp += 4) {
+            unsigned v = *(unsigned *)(uintptr_t)sp;
+            if (v >= lo && v < hi && !(v & 3))
+                crash_line(++n % 6 ? "%08x " : "%08x\n", v);
+        }
+    crash_line("\nsaved to crash.txt\n");
+    if (g_crash_fd >= 0)
+        sceIoClose(g_crash_fd);
+    sceIoSync("ms0:", 0);
+    sceKernelDelayThread(15000000);
+    sceKernelExitGame();
+    sceKernelSleepThread();
+}
+
+/* --- HOME ------------------------------------------------------------------ */
+static int home_cb(int a, int b, void *c)
+{
+    (void)a; (void)b; (void)c;
+    sceKernelExitGame();
+    return 0;
+}
+
+static int home_thread(SceSize args, void *argp)
+{
+    (void)args; (void)argp;
+    int cb = sceKernelCreateCallback("fh_home", home_cb, NULL);
+    sceKernelRegisterExitCallback(cb);
+    sceKernelSleepThreadCB();
+    return 0;
+}
+
+static void crash_init(void)
+{
+    char path[300];
+    if (!getcwd(path, 256))
+        return;
+    size_t n = strlen(path);
+    snprintf(path + n, sizeof(path) - n, "%scrash.prx", n && path[n - 1] == '/' ? "" : "/");
+    unsigned arg[2] = {(unsigned)(uintptr_t)g_crash, (unsigned)(uintptr_t)crash_report};
+    SceUID id = kuKernelLoadModule(path, 0, NULL);
+    int st = -1, rc = id < 0 ? -1 : sceKernelStartModule(id, sizeof(arg), arg, &st, NULL);
+    plat_log("crash recorder: %s load %08x start %08x", path, (unsigned)id, (unsigned)rc);
+}
+
+void plat_init(void)
+{
+    plat_fpu_quiet();
+    int home = sceKernelCreateThread("fh_home", home_thread, 0x11, 0x1000,
+                                     THREAD_ATTR_USER, NULL);
+    if (home >= 0)
+        sceKernelStartThread(home, 0, NULL);
+    pspDebugScreenInit();
+    sceCtrlSetSamplingCycle(0);
+    sceCtrlSetSamplingMode(PSP_CTRL_MODE_ANALOG);
+    scePowerSetClockFrequency(333, 333, 166);
+    g_fb_offset = 0;
+    g_fb = (uint16_t *)sceGeEdramGetAddr();
+    sceDisplaySetMode(0, 480, 272);
+    sceDisplaySetFrameBuf((void *)((uintptr_t)g_fb + g_fb_offset),
+                          FB_WIDTH, PSP_DISPLAY_PIXEL_FORMAT_565,
+                          PSP_DISPLAY_SETBUF_NEXTFRAME);
+    /* Audio threads log BGM/SE/BGS switches; newlib stdio is not reentrant, so
+     * serialize every log write (FILE* + debug screen) behind one semaphore. */
+    g_log_sema = sceKernelCreateSema("mvpsp_log", 0, 1, 1, NULL);
+    g_log = fopen(LOG_PATH, "wb");
+    g_log_lines = 0;
+    plat_log("plat: init ok, cwd log %s", LOG_PATH);
+    plat_log("mem: free %d KB, max block %d KB",
+             sceKernelTotalFreeMemSize() / 1024, sceKernelMaxFreeMemSize() / 1024);
+    plat_log("mem: heap free %d KB", plat_heap_free_kb());
+    crash_init();
+}
+
+int plat_log_off;
+
+void plat_log(const char *fmt, ...)
+{
+    char buf[1024];
+    if (plat_log_off)
+        return;
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+
+    if (g_log_sema >= 0)
+        sceKernelWaitSema(g_log_sema, 1, NULL);
+    if (g_log) {
+        fputs(buf, g_log);
+        fputc('\n', g_log);
+        fflush(g_log);
+        /* While starting up every line must reach the card even if we crash. */
+        static uint32_t first;
+        if (!first)
+            first = plat_time_ms();
+        if (plat_time_ms() - first < 60000)
+            sceIoSync("ms0:", 0);
+    }
+    if (g_log_lines < 22)
+        screen_line(buf);
+    if (g_log_sema >= 0)
+        sceKernelSignalSema(g_log_sema, 1);
+}
+
+void plat_exit(void)
+{
+    if (g_log) {
+        fclose(g_log);
+        g_log = NULL;
+    }
+    sceKernelExitGame();
+    sceKernelExitDeleteThread(0);
+}
+
+int plat_read_file(const char *path, void **data, int *size)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        plat_log("io: cannot open %s", path);
+        return -1;
+    }
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (n <= 0) {
+        fclose(f);
+        plat_log("io: empty %s", path);
+        return -1;
+    }
+    void *buf = plat_alloc((size_t)n);
+    if (!buf) {
+        fclose(f);
+        plat_log("io: out of memory for %s (%ld bytes)", path, n);
+        return -1;
+    }
+    size_t got = fread(buf, 1, (size_t)n, f);
+    fclose(f);
+    if (got != (size_t)n) {
+        free(buf);
+        plat_log("io: short read %s", path);
+        return -1;
+    }
+    *data = buf;
+    *size = (int)n;
+    return 0;
+}
+
+void plat_free_file(void *data)
+{
+    free(data);
+}
+
+uint32_t plat_time_ms(void)
+{
+    return (uint32_t)(sceKernelGetSystemTimeWide() / 1000);
+}
+
+uint32_t plat_time_us(void)
+{
+    return (uint32_t)sceKernelGetSystemTimeWide();
+}
+
+uint32_t plat_wall_ms(void)
+{
+    u64 tick = 0;
+    if (sceRtcGetCurrentTick(&tick) < 0 || tick == 0)
+        return plat_time_ms();
+    return (uint32_t)(tick / 1000);
+}
+
+int plat_free_mem_kb(void)
+{
+    return sceKernelTotalFreeMemSize() / 1024;
+}
+
+/* Heap that malloc can still hand out (in total, not in one block).
+ * sceKernelTotalFreeMemSize() only sees what is left outside the newlib heap
+ * (always ~0.7 MB), so it says nothing about out-of-memory. */
+int plat_heap_free_kb(void)
+{
+    static int total;
+    if (!total) {
+        /* One-time probe at boot, while the heap is still one free block. */
+        size_t lo = 0, hi = 64u << 20;
+        while (hi - lo > 65536) {
+            size_t mid = (lo + hi) / 2;
+            void *volatile p = malloc(mid);   /* volatile: keep the probe */
+            if (p) {
+                free(p);
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        total = (int)((lo + (size_t)mallinfo().uordblks) / 1024);
+    }
+    return total - (int)(mallinfo().uordblks / 1024);
+}
+
+/* Kept free for small and audio-thread allocations (Tremor does not check
+ * every malloc), so image caches never eat the heap down to zero. */
+#define HEAP_RESERVE_KB 1024
+
+static int (*g_reclaim)(int must);
+
+void plat_set_reclaim(int (*fn)(int must))
+{
+    g_reclaim = fn;
+}
+
+void *plat_realloc(void *p, size_t bytes)
+{
+    if (g_reclaim && bytes >= 65536) {
+        while (plat_heap_free_kb() < (int)(bytes / 1024) + HEAP_RESERVE_KB &&
+               g_reclaim(0))
+            ;
+    }
+    for (;;) {
+        void *n = realloc(p, bytes);
+        if (n || !g_reclaim || !g_reclaim(1))
+            return n;
+    }
+}
+
+void *plat_alloc(size_t bytes)
+{
+    return plat_realloc(NULL, bytes);
+}
+
+void plat_vblank(void)
+{
+    sceDisplayWaitVblankStart();
+}
+
+int plat_buttons(void)
+{
+    sceCtrlPeekBufferPositive(&g_pad, 1);
+    unsigned b = g_pad.Buttons;
+    int out = 0;
+    if (b & PSP_CTRL_UP)
+        out |= PB_UP;
+    if (b & PSP_CTRL_DOWN)
+        out |= PB_DOWN;
+    if (b & PSP_CTRL_LEFT)
+        out |= PB_LEFT;
+    if (b & PSP_CTRL_RIGHT)
+        out |= PB_RIGHT;
+    if (b & PSP_CTRL_CROSS)
+        out |= PB_OK;
+    if (b & PSP_CTRL_CIRCLE)
+        out |= PB_CANCEL;
+    if (b & PSP_CTRL_SQUARE)
+        out |= PB_SHIFT;
+    if (b & PSP_CTRL_START)
+        out |= PB_START;
+    if (b & PSP_CTRL_SELECT)
+        out |= PB_MENU;
+    if (b & PSP_CTRL_TRIANGLE)
+        out |= PB_JUMP;
+    if (b & PSP_CTRL_LTRIGGER)
+        out |= PB_L;
+    if (b & PSP_CTRL_RTRIGGER)
+        out |= PB_R;
+    return out;
+}
+
+void plat_present_rgb565(const uint16_t *fb, int w, int h)
+{
+    uint16_t *dst =
+        (uint16_t *)((uintptr_t)g_fb + (g_fb_offset ? 0 : FB_WIDTH * 272 * 2));
+    for (int y = 0; y < 272; y++) {
+        int sy = y * h / 272;
+        const uint16_t *src = fb + (size_t)sy * w;
+        uint16_t *row = dst + (size_t)y * FB_WIDTH;
+        for (int x = 0; x < 480; x++)
+            row[x] = src[x * w / 480];
+    }
+    sceDisplaySetFrameBuf(dst, FB_WIDTH, PSP_DISPLAY_PIXEL_FORMAT_565,
+                          PSP_DISPLAY_SETBUF_NEXTFRAME);
+    g_fb_offset = g_fb_offset ? 0 : FB_WIDTH * 272 * 2;
+    sceDisplayWaitVblankStart();
+}
+
+uint16_t *plat_begin_frame(int *stride)
+{
+    uint16_t *dst =
+        (uint16_t *)((uintptr_t)g_fb + (g_fb_offset ? 0 : FB_WIDTH * 272 * 2));
+    if (stride)
+        *stride = FB_WIDTH;
+    return dst;
+}
+
+static unsigned g_vblank_us;
+
+void plat_end_frame(void)
+{
+    uint16_t *dst =
+        (uint16_t *)((uintptr_t)g_fb + (g_fb_offset ? 0 : FB_WIDTH * 272 * 2));
+    sceDisplaySetFrameBuf(dst, FB_WIDTH, PSP_DISPLAY_PIXEL_FORMAT_565,
+                          PSP_DISPLAY_SETBUF_NEXTFRAME);
+    g_fb_offset = g_fb_offset ? 0 : FB_WIDTH * 272 * 2;
+    uint32_t t = plat_time_us();
+    sceDisplayWaitVblankStart();
+    g_vblank_us += plat_time_us() - t;
+}
+
+unsigned plat_vblank_us(void)
+{
+    return g_vblank_us;
+}

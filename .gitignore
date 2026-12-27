@@ -1,0 +1,25 @@
+# Nothing from the game may ever be committed.
+www/
+out/
+engine/xmb/
+data/
+img/
+audio/
+fonts/
+*.PBP
+*.prx
+*.elf
+*.SFO
+*.o
+*.evb
+*.png
+*.PNG
+*.ogg
+*.rpgmvp
+*.rpgmvo
+*.AT3
+*.ttf
+save*.dat
+config.dat
+log.txt
+__pycache__/
