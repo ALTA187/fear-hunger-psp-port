@@ -2292,7 +2292,7 @@ int game_init(game *g, const char *game_dir)
     /* The saved game is deliberately NOT loaded here: loading a heavy map
      * (11+ MB of tilesets) before the title screen left too little heap for
      * the title artwork and made Continue reload the map twice.  Auto-start
-     * hooks call game_load() explicitly (main.c); the title's LANJUT command
+     * hooks call game_load() explicitly (main.c); the title's Continue command
      * loads the save when chosen. */
 
     title_open(g);

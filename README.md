@@ -1,44 +1,43 @@
-# Fear & Hunger: port PSP tidak resmi (hanya kode)
+# Fear & Hunger: unofficial PSP port (code only)
 
-*Unofficial PSP engine for the RPG Maker MV game Fear & Hunger 1.4.1. Code only: no game data is included,
-and you need your own legal copy of the game.*
+An unofficial PSP engine for the RPG Maker MV game Fear & Hunger 1.4.1.
 
-Repositori ini berisi mesin PSP (C) dan alat konversi (Python). **Tidak ada data, gambar, musik, atau
-EBOOT jadi di sini.** Kamu harus punya game aslinya sendiri, dan hasil konversinya hanya untuk dipakai sendiri.
-Dukung pembuatnya dengan membeli game aslinya.
+This repository contains the PSP engine (C) and the conversion tool (Python). **It contains no game data,
+pictures, music or ready-made EBOOT.** You need your own legal copy of the game, and the converted files are
+for your personal use only. Please support the developer by buying the original game.
 
-## Yang dibutuhkan
+## Requirements
 
-- Fear & Hunger 1.4.1 versi PC milikmu sendiri (folder `www`)
-- Python 3.10+ dengan Pillow
-- Linux atau WSL dengan [pspdev](https://github.com/pspdev/pspdev) (freetype, libpng, zlib, bzip2)
-- PSP dengan custom firmware, atau PPSSPP
+- Your own PC copy of Fear & Hunger 1.4.1 (the `www` folder)
+- Python 3.10+ with Pillow
+- Linux or WSL with [pspdev](https://github.com/pspdev/pspdev) (freetype, libpng, zlib, bzip2)
+- A PSP with custom firmware, or PPSSPP
 
-## Cara membangun
+## Building
 
 ```bash
-# 1. ubah data, gambar, suara, dan font game (folder game hanya dibaca)
-python tools/convert_fh.py "<folder game>/www" out/FEARHUNGER
+# 1. convert the game's data, pictures, sound and font (the game folder is only read)
+python tools/convert_fh.py "<game folder>/www" out/FEARHUNGER
 
-# 2. bangun mesinnya
+# 2. build the engine
 make -C engine
 make -C engine/crash
 cp engine/EBOOT.PBP engine/crash/crash.prx out/FEARHUNGER/
 ```
 
-Salin `out/FEARHUNGER` ke `PSP/GAME/` di memory stick. Ikon, latar, dan musik menu PSP bersifat opsional:
-letakkan buatanmu sendiri di `engine/xmb/` (`ICON0.PNG`, `PIC1.PNG`, `SND0.AT3`).
+Copy `out/FEARHUNGER` to `PSP/GAME/` on the memory stick. The icon, background and music shown in the PSP menu
+are optional: put your own in `engine/xmb/` (`ICON0.PNG`, `PIC1.PNG`, `SND0.AT3`).
 
 ## Status
 
-Permainan, pertarungan, menu, simpan, dan ending berjalan. Aturannya dicocokkan otomatis dengan game asli,
-sebagian besar di PPSSPP. Belum ada: video intro, efek opsi "Filter Effects", dan beberapa slot simpan.
-Game belum pernah dimainkan utuh dari awal sampai tamat.
+Exploration, battles, menus, saving and the endings work. The game rules were compared with the original game
+automatically, mostly in PPSSPP. Not included: the intro video, the effects of the "Filter Effects" option, and
+some of the save slots. The game has not yet been played through from start to finish.
 
-## Hak cipta
+## Credits and copyright
 
-- Fear & Hunger © Miro Haverinen / Happy Paintings / orange. Proyek ini tidak dibuat atau didukung olehnya.
-- RPG Maker MV dikembangkan oleh KADOKAWA dan Yoji Ojima, diterbitkan oleh Degica.
-- PSP adalah merek Sony. Proyek ini tidak berhubungan dengan Sony.
-- `engine/third_party/ogg` dan `engine/third_party/tremor` © Xiph.Org Foundation, lisensinya di `COPYING` masing-masing.
-- Referensi porting PSP: [universal-ps2-recompiler](https://github.com/SandstoneDev/universal-ps2-recompiler) oleh SandstoneDev.
+- Fear & Hunger © Miro Haverinen / Happy Paintings / orange. This project is not made or endorsed by them.
+- RPG Maker MV was developed by KADOKAWA and Yoji Ojima, and published by Degica.
+- PSP is a trademark of Sony. This project is not affiliated with Sony.
+- `engine/third_party/ogg` and `engine/third_party/tremor` © Xiph.Org Foundation; see the `COPYING` file in each.
+- PSP porting reference: [universal-ps2-recompiler](https://github.com/SandstoneDev/universal-ps2-recompiler) by SandstoneDev.
