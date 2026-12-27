@@ -31,8 +31,9 @@ are optional: put your own in `engine/xmb/` (`ICON0.PNG`, `PIC1.PNG`, `SND0.AT3`
 ## Windows converter app
 
 Prefer clicking to typing? [converter](converter) is a small window around the conversion tool: choose your game
-folder, press **Convert**, and it makes the complete `FEARHUNGER` folder. You have to build the app yourself; its
-[README](converter/README.md) explains how.
+folder, press **Convert**, and it makes the complete `FEARHUNGER` folder. Download it from
+[Releases](https://github.com/ALTA187/fear-hunger-psp-port/releases), or build it yourself as its
+[README](converter/README.md) explains.
 
 ## Status
 

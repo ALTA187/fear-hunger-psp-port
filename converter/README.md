@@ -23,7 +23,7 @@ the game's data.
 
 ## Building the app
 
-The ready-made app is not in this repository. Build the engine first (see the main README), without putting game
+The ready-made app is on the Releases page. To build it yourself, build the engine first (see the main README), without putting game
 art in `engine/xmb`, then run this in the `converter` folder:
 
 ```powershell
