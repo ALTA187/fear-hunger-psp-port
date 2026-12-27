@@ -2,7 +2,7 @@
 
 An unofficial PSP engine for the RPG Maker MV game Fear & Hunger 1.4.1.
 
-This repository contains the PSP engine (C) and the conversion tool (Python). **It contains no game data,
+This repository contains the PSP engine (C), the conversion tool (Python) and a small Windows app for it (C#). **It contains no game data,
 pictures, music or ready-made EBOOT.** You need your own legal copy of the game, and the converted files are
 for your personal use only. Please support the developer by buying the original game.
 
@@ -27,6 +27,12 @@ cp engine/EBOOT.PBP engine/crash/crash.prx out/FEARHUNGER/
 
 Copy `out/FEARHUNGER` to `PSP/GAME/` on the memory stick. The icon, background and music shown in the PSP menu
 are optional: put your own in `engine/xmb/` (`ICON0.PNG`, `PIC1.PNG`, `SND0.AT3`).
+
+## Windows converter app
+
+Prefer clicking to typing? [converter](converter) is a small window around the conversion tool: choose your game
+folder, press **Convert**, and it makes the complete `FEARHUNGER` folder. You have to build the app yourself; its
+[README](converter/README.md) explains how.
 
 ## Status
 

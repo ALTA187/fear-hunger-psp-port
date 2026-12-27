@@ -9,6 +9,8 @@ fonts/
 *.PBP
 *.prx
 *.elf
+*.exe
+*.gif
 *.SFO
 *.o
 *.evb

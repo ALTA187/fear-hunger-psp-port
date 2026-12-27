@@ -173,9 +173,6 @@ static void evd_run(game *g, FILE *out, int map, int ev, int page, int variant)
     for (int i = 1; i < 3601; i++)
         g->switches[i] = variant == 0 ? 0 : variant == 2 ? evd_rand() & 1
                                                          : (evd_rand() & 3) == 0;
-    /* "Filter Effects" belongs to the options menu (off by default) and is not part
-     * of a test state in the original either. */
-    g->switches[3520] = 0;
     for (int i = 1; i < 451; i++)
         g->variables[i] = variant ? evd_rand() % 10 : 0;
     for (int i = 1; i < 221; i++)
