@@ -106,8 +106,6 @@ class MainForm : Form
         Match m = Regex.Match(sys, "\"gameTitle\"\\s*:\\s*\"([^\"]*)\"");
         if (!m.Success || m.Groups[1].Value.IndexOf("hunger", StringComparison.OrdinalIgnoreCase) < 0)
             return "Only Fear & Hunger 1.4.1 is supported. This game is: " + (m.Success ? m.Groups[1].Value : "unknown");
-        if (Regex.IsMatch(sys, "\"hasEncrypted(Images|Audio)\"\\s*:\\s*true"))
-            return "The pictures or sounds of this copy are encrypted and cannot be converted.";
         if ((outDir + "\\").StartsWith(www + "\\", StringComparison.OrdinalIgnoreCase)) return "Choose a place outside the game's www folder.";
         if (new DriveInfo(Path.GetPathRoot(outDir)).AvailableFreeSpace < 500L * 1024 * 1024) return "At least 500 MB of free space is needed there.";
         return null;

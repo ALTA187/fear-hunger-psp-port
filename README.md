@@ -8,7 +8,7 @@ for your personal use only. Please support the developer by buying the original 
 
 ## Requirements
 
-- Your own PC copy of Fear & Hunger 1.4.1 (the `www` folder)
+- Your own PC copy of Fear & Hunger 1.4.1 (the `www` folder), encrypted or not
 - Python 3.10+ with Pillow
 - Linux or WSL with [pspdev](https://github.com/pspdev/pspdev) (freetype, libpng, zlib, bzip2)
 - A PSP with custom firmware, or PPSSPP
@@ -27,6 +27,14 @@ cp engine/EBOOT.PBP engine/crash/crash.prx out/FEARHUNGER/
 
 Copy `out/FEARHUNGER` to `PSP/GAME/` on the memory stick. The icon, background and music shown in the PSP menu
 are optional: put your own in `engine/xmb/` (`ICON0.PNG`, `PIC1.PNG`, `SND0.AT3`).
+
+### Encrypted copies
+
+RPG Maker MV can encrypt a game's pictures (`.rpgmvp`) and sounds (`.rpgmvo`). Since v1.1.0 the converter opens
+them by itself, with the key in your own copy's `data/System.json`. No key is included here. This was tested with an
+encrypted test copy, but has not yet been confirmed with a Steam copy. If it fails for you, please open an
+[issue](https://github.com/ALTA187/fear-hunger-psp-port/issues) with the text from the converter's window. Do not
+attach game files.
 
 ## Windows converter app
 

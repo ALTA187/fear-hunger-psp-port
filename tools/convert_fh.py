@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Convert an unencrypted RPG Maker MV project folder into the PSP package.
+"""Convert an RPG Maker MV project folder into the PSP package.
 
     python tools/convert_fh.py "<game>/www" "<package folder>" [data|img|audio ...]
 
 The game folder is only read.  Without section names everything is converted.
+Pictures and sounds may be plain (.png, .ogg) or encrypted (.rpgmvp, .rpgmvo).
 
 Event lists are compiled to a small binary form (.evb): as parsed JSON the
 common events alone need about 31 MB, compiled 1.8 MB.
@@ -22,6 +23,7 @@ common events alone need about 31 MB, compiled 1.8 MB.
   strings NUL terminated UTF-8, offset 0 is ""
 """
 import glob
+import io
 import json
 import os
 import re
@@ -337,11 +339,73 @@ def grid(im, cols, rows, scale):
     return out
 
 
+# --- encrypted copies -----------------------------------------------------
+# RPG Maker MV puts a 16-byte header before the file and XORs the file's first
+# 16 bytes with System.json's encryptionKey (Decrypter in rpg_core.js).
+
+KEY = b""
+
+
+def set_key(key):
+    global KEY
+    KEY = key
+
+
+def find_key(game):
+    text = load(game, "System.json").get("encryptionKey") or ""
+    return bytes.fromhex(text) if re.fullmatch("[0-9a-fA-F]{32}", text) else b""
+
+
+def read_asset(path):
+    """The bytes of a picture or sound as a plain PNG or OGG file"""
+    with open(path, "rb") as f:
+        b = f.read()
+    if not b.startswith(b"RPGMV\0"):
+        return b
+    if not KEY:
+        raise ValueError("encrypted, but System.json has no usable encryptionKey")
+    return bytes(x ^ y for x, y in zip(b[16:32], KEY)) + b[32:]
+
+
+def base_name(path):
+    return os.path.splitext(os.path.basename(path))[0]
+
+
+def assets(game, folder, plain, encrypted):
+    """The files of one kind; a plain file wins over its encrypted twin"""
+    found = {}
+    for ext in (encrypted, plain):
+        for f in glob.glob(os.path.join(glob.escape(game), *folder, "*" + ext)):
+            if not os.path.basename(f).startswith("._"):
+                found[base_name(f).lower()] = f
+    return [found[k] for k in sorted(found)]
+
+
+def picture(game, folder, name):
+    path = os.path.join(game, "img", folder, name + ".png")
+    other = path[:-4] + ".rpgmvp"
+    return other if os.path.exists(other) and not os.path.exists(path) else path
+
+
+def check_key(game):
+    """Stop early when the key does not open this copy's files.  Window.png
+    says nothing: RPG Maker MV always leaves it plain.  Some copies hold WebP
+    pictures (RIFF) under a .png name."""
+    for folder, plain, enc, magic in (
+            (("img", "characters"), ".png", ".rpgmvp", (b"\x89PNG", b"RIFF")),
+            (("audio", "se"), ".ogg", ".rpgmvo", b"OggS")):
+        files = [f for f in assets(game, folder, plain, enc) if os.path.getsize(f) > 32]
+        if not files:
+            raise ValueError("no %s or %s files in %s" % (plain, enc, os.path.join(*folder)))
+        if not read_asset(files[0]).startswith(magic):
+            raise ValueError("the encryptionKey does not open " + files[0])
+
+
 def image_job(job):
     kind, src, out = job
-    base = os.path.basename(src)[:-4]
+    base = base_name(src)
     try:
-        im = Image.open(src).convert("RGBA")
+        im = Image.open(io.BytesIO(read_asset(src))).convert("RGBA")
     except Exception as e:                      # 0-byte or broken leftovers
         return "skip %s: %s" % (src, e)
     d = os.path.join(out, "img", kind)
@@ -385,7 +449,7 @@ def image_job(job):
 
 def skin_image(game, out):
     """img/system/skin.png: Window.png's frame (42x42) and cursor (21x21)"""
-    im = Image.open(os.path.join(game, "img", "system", "Window.png")).convert("RGBA")
+    im = Image.open(io.BytesIO(read_asset(picture(game, "system", "Window")))).convert("RGBA")
     frame = im.crop((96, 0, 192, 96))
     frame.paste((0, 0, 0, 0), (24, 24, 72, 72))         # the scroll arrows
     o = Image.new("RGBA", (64, 42))
@@ -397,7 +461,7 @@ def skin_image(game, out):
 
 def fog_image(game, out):
     """data/fog.raw: the fog picture, 256x256 grey"""
-    im = Image.open(os.path.join(game, "img", "fogs", "Fog1.png")).convert("L")
+    im = Image.open(io.BytesIO(read_asset(picture(game, "fogs", "Fog1")))).convert("L")
     with open(os.path.join(out, "data", "fog.raw"), "wb") as f:
         f.write(im.resize((256, 256), Image.BOX).tobytes())
 
@@ -412,9 +476,8 @@ def images(game, out, pool):
     for k in KINDS + ("chars", "faces_fit"):
         os.makedirs(os.path.join(out, "img", k), exist_ok=True)
     for k in KINDS:
-        for f in sorted(glob.glob(os.path.join(glob.escape(game), "img", k, "*.png"))):
-            if not os.path.basename(f).startswith("._"):
-                jobs.append((k, f, out))
+        for f in assets(game, ("img", k), ".png", ".rpgmvp"):
+            jobs.append((k, f, out))
     # Largest first, so that no worker is left with a big sheet at the end.
     jobs.sort(key=lambda j: -os.path.getsize(j[1]))
     for msg in pool.map(image_job, jobs, chunksize=4):
@@ -428,10 +491,10 @@ def audio(game, out, pool):
     for k in ("bgm", "bgs", "me", "se"):
         d = os.path.join(out, "audio", k)
         os.makedirs(d, exist_ok=True)
-        for f in glob.glob(os.path.join(glob.escape(game), "audio", k, "*.ogg")):
-            if not os.path.basename(f).startswith("._"):
-                shutil.copyfile(f, os.path.join(d, os.path.basename(f)))
-                n += 1
+        for f in assets(game, ("audio", k), ".ogg", ".rpgmvo"):
+            with open(os.path.join(d, base_name(f) + ".ogg"), "wb") as o:
+                o.write(read_asset(f))
+            n += 1
     d = os.path.join(out, "fonts")
     os.makedirs(d, exist_ok=True)
     shutil.copyfile(os.path.join(game, "fonts", "Eczar-Regular.ttf"),
@@ -514,9 +577,9 @@ def battle_db(game, out):
 
 def anim_job(job):
     src, out, cells = job
-    base = os.path.basename(src)[:-4]
+    base = base_name(src)
     try:
-        im = Image.open(src).convert("RGBA")
+        im = Image.open(io.BytesIO(read_asset(src))).convert("RGBA")
     except Exception as e:
         return "skip %s: %s" % (src, e)
     for c in cells:
@@ -565,7 +628,7 @@ def anims(game, out, pool):
         f.write(b"ANM1" + struct.pack("<4I", len(data), nf, nc, nt) + rows +
                 frames + cells + timings + strs)
     os.makedirs(os.path.join(out, "img", "anim_cells"), exist_ok=True)
-    jobs = [(os.path.join(game, "img", "animations", k + ".png"), out, sorted(v))
+    jobs = [(picture(game, "animations", k), out, sorted(v))
             for k, v in used.items()]
     for msg in pool.map(anim_job, jobs):
         if msg:
@@ -581,7 +644,13 @@ def main():
     steps = {"data": data, "battle": lambda g, o, p: battle_db(g, o),
              "fog": lambda g, o, p: fog_image(g, o),
              "img": images, "anim": anims, "audio": audio}
-    with ProcessPoolExecutor(6) as pool:
+    set_key(find_key(game))
+    try:
+        check_key(game)
+    except (OSError, ValueError) as e:
+        print("Cannot read this copy: %s" % e)
+        return 1
+    with ProcessPoolExecutor(6, initializer=set_key, initargs=(KEY,)) as pool:
         for name in what or steps:
             steps[name](game, out, pool)
     return 0
