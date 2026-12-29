@@ -54,20 +54,19 @@ static void blend_rect(img_t *dst, int x, int y, int w, int h, int r, int g,
         return;
     }
     unsigned ia = 255 - (unsigned)a;
-    unsigned ra = (unsigned)(r * a), ga = (unsigned)(g * a);
-    unsigned ba = (unsigned)(b * a);
+    /* Red and blue share a word: two multiplies a pixel instead of three. */
+    uint32_t rba = (uint32_t)(r * a) | (uint32_t)(b * a) << 16;
+    uint32_t ga = (uint32_t)(g * a);
     for (int j = 0; j < h; j++) {
         uint32_t *d = (uint32_t *)(void *)dst->px +
                       (size_t)(y + j) * dst->w + x;
         for (int i = 0; i < w; i++) {
             uint32_t c = d[i];
-            unsigned p = ra + (c & 0xFF) * ia;
-            unsigned q = ga + (c >> 8 & 0xFF) * ia;
-            unsigned s = ba + (c >> 16 & 0xFF) * ia;
-            p = (p + 1 + (p >> 8)) >> 8;        /* floor(p / 255) */
-            q = (q + 1 + (q >> 8)) >> 8;
-            s = (s + 1 + (s >> 8)) >> 8;
-            d[i] = p | q << 8 | s << 16 | 0xFF000000u;
+            uint32_t p = rba + (c & 0x00FF00FF) * ia;   /* each half < 65536 */
+            uint32_t q = ga + (c >> 8 & 0xFF) * ia;
+            p = (p + 0x00010001 + (p >> 8 & 0x00FF00FF)) >> 8 & 0x00FF00FF;
+            q = (q + 1 + (q >> 8)) & 0xFF00;
+            d[i] = p | q | 0xFF000000u;
         }
     }
 }
@@ -114,6 +113,14 @@ static void over_px(img_t *dst, int x, int y, const unsigned char *s, int sa)
     if (sa <= 0 || x < 0 || y < 0 || x >= dst->w || y >= dst->h)
         return;
     unsigned char *d = dst->px + ((size_t)y * dst->w + x) * 4;
+    if (d[3] == 255) {          /* onto the scene: no divisions needed */
+        unsigned ia = 255 - (unsigned)sa;
+        for (int k = 0; k < 3; k++) {
+            unsigned p = s[k] * (unsigned)sa + d[k] * ia;
+            d[k] = (unsigned char)((p + 1 + (p >> 8)) >> 8);    /* p / 255 */
+        }
+        return;
+    }
     int da = d[3] * (255 - sa) / 255, a = sa + da;
     for (int k = 0; k < 3; k++)
         d[k] = (unsigned char)((s[k] * sa + d[k] * da) / a);
@@ -127,6 +134,10 @@ static void nine(img_t *dst, int x, int y, int w, int h, int sx, int sy, int siz
     int cx = c * 2 > w ? w / 2 : c, cy = c * 2 > h ? h / 2 : c;
     if (!g_skin || w <= 0 || h <= 0)
         return;
+    static short column[480];       /* skin column of each pixel across */
+    for (int i = 0; i < w && i < 480; i++)
+        column[i] = (short)(i < cx ? i : i >= w - cx ? size - (w - i)
+                  : c + (i - cx) * (size - 2 * c) / (w - 2 * cx));
     for (int j = 0; j < h; j++) {
         int edge = j < cy || j >= h - cy;
         int v = j < cy ? j : j >= h - cy ? size - (h - j)
@@ -135,11 +146,11 @@ static void nine(img_t *dst, int x, int y, int w, int h, int sx, int sy, int siz
         for (int i = 0; i < w; i++) {
             if (!edge && !inside && i == cx)
                 i = w - cx;
-            int u = i < cx ? i : i >= w - cx ? size - (w - i)
+            int u = i < 480 ? column[i] : i >= w - cx ? size - (w - i)
                   : c + (i - cx) * (size - 2 * c) / (w - 2 * cx);
             const unsigned char *s = row + u * 4;
             if (s[3])
-                over_px(dst, x + i, y + j, s, s[3] * gain / 255);
+                over_px(dst, x + i, y + j, s, gain == 255 ? s[3] : s[3] * gain / 255);
         }
     }
 }

@@ -596,6 +596,16 @@ int main(void)
         plat_log("audit: complete");
     }
 
+    /* Test hook: torch.txt = "radius" lights the player's torch. */
+    FILE *tof = fopen("torch.txt", "rb");
+    if (tof) {
+        if (fscanf(tof, "%d", &g.light_radius) == 1)
+            g.light_fire = 1;
+        g.plr.transparent = 0;
+        g.plr.opacity = 255;
+        fclose(tof);
+    }
+
     /* Test hook: rec.txt = "first last" saves every drawn frame as rec_<n>.png with
      * exactly four updates between two, i.e. a steady 15 pictures a second. */
     int rec_a = 0, rec_b = -1;

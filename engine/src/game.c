@@ -1047,6 +1047,13 @@ static void light_cpu(game *g, int fog, int x0, int y0, int x1, int y1)
     }
 }
 
+/* TerraxLighting's flicker: in one frame of eight a fire is 1 to 7 of the
+ * original's pixels smaller, else steady. */
+static int fire_flicker(void)
+{
+    return rand() % 8 ? 0 : -((rand() % 7 + 1) * 2 / 3);
+}
+
 static void draw_light(game *g)
 {
     /* The plugin only draws on maps that have a light source. */
@@ -1058,7 +1065,7 @@ static void draw_light(game *g)
     int fog = fog_grid(g, 0);
     memset(g_light, 0, sizeof(g_light));
     light_grey = 1;
-    int flick = g->light_fire ? rand() % 5 : 0;
+    int flick = g->light_fire ? fire_flicker() : 0;
     light_add(g->px - g->camx + MV_TILE / 2, g->py - g->camy + MV_TILE / 2,
               g->light_radius * 2 / 3 + flick, 0xFFFFFF);
     for (int i = 0; i < g->map.event_count; i++) {
@@ -1067,7 +1074,7 @@ static void draw_light(game *g)
         if (l[0] <= 0 || ev->erased || (l[2] && !g->light_on[l[2] & 255]))
             continue;
         light_add(ev->mpx - g->camx + MV_TILE / 2, ev->mpy - g->camy + MV_TILE / 2,
-                  l[0] * 2 / 3 + (l[3] ? rand() % 5 : 0), (unsigned)l[1]);
+                  l[0] * 2 / 3 + (l[3] ? fire_flicker() : 0), (unsigned)l[1]);
     }
     if (gpu_light_ok(g)) {
         light_todo = 1;
