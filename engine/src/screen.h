@@ -64,6 +64,8 @@ void screen_apply_tone(unsigned char *rgba, int pixels);
 void screen_apply_tone_additive(unsigned char *rgba, int pixels);
 /* Identifies the current tone (0 = none). */
 unsigned screen_tone_key(void);
+int screen_tone_plain(int rgb[3]);
+int screen_has_weather(void);
 /* The current tone as a table over BGR565 pixels, so that the framebuffer
  * conversion can apply it in the same pass.  NULL without a tone.  Small
  * changes (the day/night clock) are rebuilt over a few frames. */

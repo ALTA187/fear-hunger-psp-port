@@ -2,6 +2,7 @@
 #include "terms.h"
 
 #include <stdio.h>
+#include <malloc.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -945,6 +946,13 @@ static unsigned short g_light[LIGHT_H][LIGHT_W][3];
 
 static int light_grey;           /* every light so far is white or grey */
 
+/* The same grids for the GE, one texel per 4 pixels. */
+static uint32_t g_light_tex[128 * 128] __attribute__((aligned(64)));
+static uint32_t g_fog_tex[128 * 128] __attribute__((aligned(64)));
+static int light_todo, fog_todo;        /* present() still has to add them */
+int gpu_off;                            /* test: everything on the CPU */
+static int gpu_light_ok(game *g);
+
 static void light_add(int cx, int cy, int radius, unsigned rgb)
 {
     if (radius < 4)
@@ -980,35 +988,16 @@ static inline uint32_t add_grey(uint32_t c, uint32_t q);
 static void draw_fog(game *g, int battle);
 static unsigned char g_fog[VIEW_H / 4 + 1][VIEW_W / 4 + 1];
 
-/* Fog, then the darkness around the lights, in one pass. */
-static void draw_light(game *g)
+/* Fog, then the darkness around the lights, in one pass; x0 and x1 are
+ * multiples of 4. */
+static void light_cpu(game *g, int fog, int x0, int y0, int x1, int y1)
 {
-    /* The plugin only draws on maps that have a light source. */
-    const evb_t *e = g->map.evb;
-    if (!g->map.light_n) {
-        draw_fog(g, 0);
-        return;
-    }
-    int fog = fog_grid(g, 0);
-    memset(g_light, 0, sizeof(g_light));
-    light_grey = 1;
-    int flick = g->light_fire ? rand() % 5 : 0;
-    light_add(g->px - g->camx + MV_TILE / 2, g->py - g->camy + MV_TILE / 2,
-              g->light_radius * 2 / 3 + flick, 0xFFFFFF);
-    for (int i = 0; i < g->map.event_count; i++) {
-        const mv_event *ev = &g->map.events[i];
-        const int32_t *l = e->lights[i];
-        if (l[0] <= 0 || ev->erased || (l[2] && !g->light_on[l[2] & 255]))
-            continue;
-        light_add(ev->mpx - g->camx + MV_TILE / 2, ev->mpy - g->camy + MV_TILE / 2,
-                  l[0] * 2 / 3 + (l[3] ? rand() % 5 : 0), (unsigned)l[1]);
-    }
-    for (int y = 0; y < VIEW_H; y++) {
-        const unsigned short *a = g_light[y / 4][0], *b = g_light[y / 4 + 1][0];
-        const unsigned char *fa = g_fog[y / 4], *fb = g_fog[y / 4 + 1];
+    for (int y = y0; y < y1; y++) {
+        const unsigned short *a = g_light[y / 4][x0 / 4], *b = g_light[y / 4 + 1][x0 / 4];
+        const unsigned char *fa = g_fog[y / 4] + x0 / 4, *fb = g_fog[y / 4 + 1] + x0 / 4;
         int fy = y & 3;
-        uint32_t *d = (uint32_t *)(void *)g->view->px + (size_t)y * VIEW_W;
-        for (int x = 0; x < VIEW_W; x += 4, a += 3, b += 3, fa++, fb++, d += 4) {
+        uint32_t *d = (uint32_t *)(void *)g->view->px + (size_t)y * VIEW_W + x0;
+        for (int x = x0; x < x1; x += 4, a += 3, b += 3, fa++, fb++, d += 4) {
             int v[3], s[3], cn = light_grey ? 1 : 3;
             for (int c = 0; c < cn; c++) {
                 int l = a[c] * (4 - fy) + b[c] * fy;
@@ -1056,6 +1045,42 @@ static void draw_light(game *g)
             }
         }
     }
+}
+
+static void draw_light(game *g)
+{
+    /* The plugin only draws on maps that have a light source. */
+    const evb_t *e = g->map.evb;
+    if (!g->map.light_n) {
+        draw_fog(g, 0);
+        return;
+    }
+    int fog = fog_grid(g, 0);
+    memset(g_light, 0, sizeof(g_light));
+    light_grey = 1;
+    int flick = g->light_fire ? rand() % 5 : 0;
+    light_add(g->px - g->camx + MV_TILE / 2, g->py - g->camy + MV_TILE / 2,
+              g->light_radius * 2 / 3 + flick, 0xFFFFFF);
+    for (int i = 0; i < g->map.event_count; i++) {
+        const mv_event *ev = &g->map.events[i];
+        const int32_t *l = e->lights[i];
+        if (l[0] <= 0 || ev->erased || (l[2] && !g->light_on[l[2] & 255]))
+            continue;
+        light_add(ev->mpx - g->camx + MV_TILE / 2, ev->mpy - g->camy + MV_TILE / 2,
+                  l[0] * 2 / 3 + (l[3] ? rand() % 5 : 0), (unsigned)l[1]);
+    }
+    if (gpu_light_ok(g)) {
+        light_todo = 1;
+        fog_todo = fog;
+        for (int y = 0; y < LIGHT_H; y++) {
+            const unsigned short *s = g_light[y][0];
+            uint32_t *d = g_light_tex + y * 128;
+            for (int x = 0; x < LIGHT_W; x++, s += 3)
+                d[x] = 0xFF000000u | s[0] | (uint32_t)s[1] << 8 | (uint32_t)s[2] << 16;
+        }
+        return;
+    }
+    light_cpu(g, fog, 0, 0, VIEW_W, VIEW_H);
 }
 
 /* --- YEP_GabWindow ------------------------------------------------------ */
@@ -2260,6 +2285,16 @@ int game_init(game *g, const char *game_dir)
     time_reset(g);
     g->gold = 0;
     g->view = img_new(VIEW_W, VIEW_H);
+    if (g->view) {                      /* the GE wants aligned pictures */
+        void *px = memalign(64, VIEW_W * VIEW_H * 4);
+        if (px) {
+            memset(px, 0, VIEW_W * VIEW_H * 4);
+            free(g->view->px);
+            g->view->px = px;
+        } else {
+            gpu_off = 1;
+        }
+    }
     g->msg_img = img_new(VIEW_W, 150);
     g->choice_img = img_new(VIEW_W, CHOICE_ROWS * 16 + 16);
     {
@@ -3212,15 +3247,85 @@ int game_message_advance(game *g)
 
 static int backdrop_only;               /* game_draw() stops before the windows */
 static int tone_todo;                   /* present() still has to tone the scene */
+static int light_in_view = 1;           /* 0: only the GE's page has the light */
 static int tone_in_view = 1;            /* 0: only the framebuffer has the tone */
 static int tone_rects;                  /* except in these (they are done) */
-static struct { int x0, y0, x1, y1; } tone_rect[6];
+static struct { int x0, y0, x1, y1; } tone_rect[12];
 
 /* Call before drawing a window: tones the scene behind it, or only leaves it to
  * the window when that is opaque. */
+static void light_rect(game *g, int x0, int y0, int x1, int y1);
+
+/* The next stretch of row y from *x on that rectangles 0..n-1 leave free;
+ * returns its end, or 0 when there is none before x1. */
+static int free_span(int y, int *x, int x1, int n)
+{
+    while (*x < x1) {
+        int end = x1, skip = 0;
+        for (int i = 0; i < n; i++) {
+            if (y < tone_rect[i].y0 || y >= tone_rect[i].y1 || tone_rect[i].x1 <= *x)
+                continue;
+            if (tone_rect[i].x0 <= *x)
+                skip = tone_rect[i].x1;
+            else if (tone_rect[i].x0 < end)
+                end = tone_rect[i].x0;
+        }
+        if (!skip)
+            return end;
+        *x = skip;
+    }
+    return 0;
+}
+
+/* Adds the three colour bytes of a and b, each up to 255. */
+static inline uint32_t add_sat(uint32_t a, uint32_t b)
+{
+    uint32_t lo = (a & 0x7F7F7Fu) + (b & 0x7F7F7Fu), x = (a ^ b) & 0x808080u;
+    uint32_t over = ((a & b) | (x & lo)) & 0x808080u;
+    return (lo ^ x) | (over >> 7) * 255;
+}
+
+/* Tones rectangle i, without what it shares with the ones before it. */
+static void tone_one(game *g, int i)
+{
+    int t[3], x1 = tone_rect[i].x1;
+    const unsigned short *lut = screen_tone_lut();
+    if (!lut)
+        return;
+    int plain = screen_tone_plain(t);
+    uint32_t add = 0, sub = 0;
+    for (int c = 0; c < 3; c++) {
+        int a = t[c] > 255 ? 255 : t[c] < -255 ? -255 : t[c];
+        if (a > 0)
+            add |= (uint32_t)a << (8 * c);
+        else
+            sub |= (uint32_t)-a << (8 * c);
+    }
+    for (int y = tone_rect[i].y0; y < tone_rect[i].y1; y++) {
+        uint32_t *row = (uint32_t *)(void *)g->view->px + (size_t)y * g->width;
+        for (int x = tone_rect[i].x0, end; (end = free_span(y, &x, x1, i)) != 0;) {
+            for (; x < end; x++) {
+                uint32_t v = row[x];
+                if (plain) {            /* exactly what the GE does around it */
+                    if (add)
+                        v = add_sat(v, add);
+                    if (sub)
+                        v = ~add_sat(~v, sub);
+                    row[x] = v | 0xFF000000u;
+                } else {
+                    uint32_t c = lut[((v & 0xF80000u) >> 8) | ((v & 0xFC00u) >> 5) |
+                                     ((v & 0xF8u) >> 3)];
+                    row[x] = 0xFF000000u | (c & 0xF800u) << 8 | (c & 0x7E0u) << 5 |
+                             (c & 0x1Fu) << 3;
+                }
+            }
+        }
+    }
+}
+
 static void toned_rect(game *g, int x, int y, int w, int h, int opaque)
 {
-    if (!tone_todo || tone_rects >= 6)
+    if ((!tone_todo && !light_todo && !fog_todo) || tone_rects >= 12)
         return;
     if (x < 0) { w += x; x = 0; }
     if (y < 0) { h += y; y = 0; }
@@ -3228,26 +3333,22 @@ static void toned_rect(game *g, int x, int y, int w, int h, int opaque)
     if (y + h > g->height) h = g->height - y;
     if (w <= 0 || h <= 0)
         return;
+    if (!opaque)
+        light_rect(g, x, y, x + w, y + h);
     int i = tone_rects++;
     tone_rect[i].x0 = x;
     tone_rect[i].y0 = y;
     tone_rect[i].x1 = x + w;
     tone_rect[i].y1 = y + h;
-    const unsigned short *lut = opaque ? NULL : screen_tone_lut();
-    if (!lut)
-        return;
-    /* 5/6 bits per channel are plenty behind a translucent window. */
-    for (int j = y; j < y + h; j++) {
-        uint32_t *p = (uint32_t *)(void *)
-            (g->view->px + ((size_t)j * g->width + x) * 4);
-        for (uint32_t *end = p + w; p < end; p++) {
-            uint32_t v = *p;
-            uint32_t c = lut[((v & 0xF80000u) >> 8) | ((v & 0xFC00u) >> 5) |
-                             ((v & 0xF8u) >> 3)];
-            *p = 0xFF000000u | (c & 0xF800u) << 8 | (c & 0x7E0u) << 5 |
-                 (c & 0x1Fu) << 3;
-        }
-    }
+    if (!opaque && tone_todo)
+        tone_one(g, i);
+}
+
+/* Something is about to be drawn on the lit scene, before its tone. */
+void game_lit_rect(game *g, int x0, int y0, int x1, int y1)
+{
+    if (light_todo || fog_todo || tone_todo)
+        toned_rect(g, x0, y0, x1 - x0, y1 - y0, 0);
 }
 
 static void convert_row(uint16_t *out, const uint32_t *sp, int n,
@@ -3462,16 +3563,14 @@ static inline uint32_t add_grey(uint32_t c, uint32_t q)
     return t;
 }
 
-static void draw_fog(game *g, int battle)
+static void fog_cpu(game *g, int x0, int y0, int x1, int y1)
 {
-    if (!fog_grid(g, battle))
-        return;
-    for (int y = 0; y < VIEW_H; y++) {
+    for (int y = y0; y < y1; y++) {
         const unsigned char *a = g_fog[y / 4], *b = g_fog[y / 4 + 1];
         int k = y & 3;
-        uint32_t *d = (uint32_t *)(void *)g->view->px + (size_t)y * VIEW_W;
-        unsigned l = a[0] * (4 - k) + b[0] * k;
-        for (int x = 1; x <= VIEW_W / 4; x++, d += 4) {
+        uint32_t *d = (uint32_t *)(void *)g->view->px + (size_t)y * VIEW_W + x0;
+        unsigned l = a[x0 / 4] * (4 - k) + b[x0 / 4] * k;
+        for (int x = x0 / 4 + 1; x <= x1 / 4; x++, d += 4) {
             unsigned n = a[x] * (4 - k) + b[x] * k;
             uint32_t q = ((l * 3 + n) >> 4) * 0x10101u;
             uint32_t p = ((l + n * 3) >> 4) * 0x10101u;
@@ -3480,6 +3579,64 @@ static void draw_fog(game *g, int battle)
             d[1] = add_grey(d[1], q);
             d[2] = add_grey(d[2], p);
             d[3] = add_grey(d[3], p);
+        }
+    }
+}
+
+static void draw_fog(game *g, int battle)
+{
+    if (!fog_grid(g, battle))
+        return;
+    if (gpu_light_ok(g))
+        fog_todo = 1;
+    else
+        fog_cpu(g, 0, 0, VIEW_W, VIEW_H);
+}
+
+/* May the GE add fog and light?  Only when nothing but windows is drawn after
+ * them; windows call toned_rect() first. */
+static int cpu_light_why;               /* bits, for the log: what kept the light on the CPU */
+
+static int gpu_light_ok(game *g)
+{
+    int tone[3], r, gg, b, a, dim = 0;
+    if (gpu_off || backdrop_only)
+        return 0;
+    screen_flash_rgba(&r, &gg, &b, &a);
+    screen_weather_dim_table(&dim);
+    int why = (g->fade_alpha > 0) | (g->enc_effect > 0) << 1 |
+              (g->choice_active || g->name_active || g->number_active) << 2 |
+              (g->timer_on || g->credits_n) << 3 |
+              !!screen_has_pictures() << 5 | !!screen_has_weather() << 6 |
+              !!screen_shake_x() << 7 | !screen_tone_plain(tone) << 8 |
+              (a > 0) << 9 | !!dim << 10;
+    cpu_light_why |= why;
+    return !why;
+}
+
+/* The CPU's version for one rectangle, without the parts that are done. */
+static void light_rect(game *g, int x0, int y0, int x1, int y1)
+{
+    if (!light_todo && !fog_todo)
+        return;
+    for (int y = y0; y < y1; y++) {
+        uint32_t *row = (uint32_t *)(void *)g->view->px + (size_t)y * VIEW_W;
+        for (int x = x0, end; (end = free_span(y, &x, x1, tone_rects)) != 0;) {
+            uint32_t l[3], r[3];        /* pixels of the outer blocks to keep */
+            int a = x & ~3, b = (end + 3) & ~3;
+            for (int i = 0; i < x - a; i++)
+                l[i] = row[a + i];
+            for (int i = 0; i < b - end; i++)
+                r[i] = row[end + i];
+            if (light_todo)
+                light_cpu(g, fog_todo, a, y, b, y + 1);
+            else
+                fog_cpu(g, a, y, b, y + 1);
+            for (int i = 0; i < x - a; i++)
+                row[a + i] = l[i];
+            for (int i = 0; i < b - end; i++)
+                row[end + i] = r[i];
+            x = end;
         }
     }
 }
@@ -3508,7 +3665,11 @@ static void compose_screen(game *g, int map)
             tone_todo = 1;
     }
     tone_done = 0;
-    tone_rects = 0;
+    if (!light_todo && !fog_todo)
+        tone_rects = 0;
+    else if (tone_todo)                 /* under animations, already lit */
+        for (int i = 0; i < tone_rects; i++)
+            tone_one(g, i);
 
     if (fa > 0) {
         for (int i = 0; i < n; i++) {
@@ -3643,6 +3804,34 @@ static void present(game *g)
         compose_screen(g, 0);
     g->composed = 0;
 
+    int tone[3];
+    if (!gpu_off && shake == 0 && dim == 0 && (screen_tone_plain(tone) || !tone_todo)) {
+        static plat_scene s;
+        s.px = v->px;
+        s.light = light_todo ? g_light_tex : NULL;
+        s.fog = fog_todo ? g_fog_tex : NULL;
+        if (fog_todo)
+            for (int y = 0; y <= VIEW_H / 4; y++)
+                for (int x = 0; x <= VIEW_W / 4; x++)
+                    g_fog_tex[y * 128 + x] = 0xFF000000u | g_fog[y][x] * 0x10101u;
+        for (int c = 0; c < 3; c++)
+            s.tone[c] = tone_todo ? tone[c] : 0;
+        s.rects = tone_rects;
+        for (int i = 0; i < tone_rects; i++) {
+            s.rect[i].x0 = (short)tone_rect[i].x0;
+            s.rect[i].y0 = (short)tone_rect[i].y0;
+            s.rect[i].x1 = (short)tone_rect[i].x1;
+            s.rect[i].y1 = (short)tone_rect[i].y1;
+        }
+        tone_in_view = !tone_todo;
+        tone_todo = 0;
+        light_in_view = !light_todo && !fog_todo;
+        plat_gpu_present(&s);
+        return;
+    }
+    light_rect(g, 0, 0, g->width, g->height);   /* not on this path's terms */
+    light_todo = fog_todo = 0;
+    light_in_view = 1;
     int stride = 0;
     uint16_t *dst = plat_begin_frame(&stride);
     int w = g->width, h = g->height;
@@ -3804,9 +3993,60 @@ static void gameover_draw(game *g)
                  (unsigned)(g->gameover_timer * 255 / 48));
 }
 
+/* Where the time of a frame goes; one log line per 300 frames of map or battle. */
+enum { P_TILES, P_CHARS, P_UPPER, P_LIGHT, P_EFFECTS, P_WINDOWS, P_OUTPUT, P_N };
+static unsigned perf_us[P_N], perf_t, perf_n, perf_gpu, perf_upd, perf_t0, perf_ge0, perf_vb0;
+
+static void perf_mark(int stage)
+{
+    unsigned t = plat_time_us();
+    perf_us[stage] += t - perf_t;
+    perf_t = t;
+}
+
+void game_perf_update(unsigned us)
+{
+    perf_upd += us;
+}
+
+static void perf_frame(game *g)
+{
+    static int map = -1;
+    int now = battle_active() ? -g->map_id : g->map_id;
+    if (g->title_active || g->menu_active || g->shop_active || g->gameover_active)
+        now = 0;
+    if (now != map || perf_n >= 300) {
+        if (map && perf_n >= 60) {
+            unsigned el = plat_time_us() - perf_t0, n = perf_n;
+            plat_log("perf: %s %d, %u frames, %u.%u fps, us: update %u tiles %u chars %u upper %u"
+                     " light %u effects %u windows %u output %u, wait ge %u vblank %u, light on ge %u, why not %x",
+                     map < 0 ? "battle, map" : "map", abs(map), n, n * 1000000u / el,
+                     (unsigned)(n * 10000000ull / el % 10), perf_upd / n, perf_us[P_TILES] / n,
+                     perf_us[P_CHARS] / n, perf_us[P_UPPER] / n, perf_us[P_LIGHT] / n,
+                     perf_us[P_EFFECTS] / n, perf_us[P_WINDOWS] / n, perf_us[P_OUTPUT] / n,
+                     (plat_ge_us() - perf_ge0) / n, (plat_vblank_us() - perf_vb0) / n, perf_gpu,
+                     cpu_light_why);
+        }
+        map = now;
+        memset(perf_us, 0, sizeof(perf_us));
+        perf_n = perf_gpu = perf_upd = 0;
+        cpu_light_why = 0;
+        perf_t0 = plat_time_us();
+        perf_ge0 = plat_ge_us();
+        perf_vb0 = plat_vblank_us();
+    }
+    perf_n++;
+}
+
 void game_draw(game *g)
 {
     img_t *v = g->view;
+    plat_gpu_wait();
+    if (!backdrop_only)
+        perf_frame(g);
+    perf_t = plat_time_us();
+    light_todo = fog_todo = tone_todo = tone_rects = 0;
+    light_in_view = 1;
     mv_cache_tick();
     if (g->title_active) {
         title_draw(g);
@@ -3823,13 +4063,21 @@ void game_draw(game *g)
     }
     if (battle_active()) {
         battle_draw(g);
+        perf_mark(P_TILES);
         draw_fog(g, 1);
-        screen_apply_tone(g->view->px, g->width * g->height);
-        screen_draw_pictures(g->view);
-        tone_done = 1;
+        perf_mark(P_LIGHT);
+        perf_gpu += (unsigned)fog_todo;
+        tone_done = 0;
+        if (!gpu_light_ok(g)) {         /* else the GE tones it too */
+            screen_apply_tone(g->view->px, g->width * g->height);
+            screen_draw_pictures(g->view);
+            tone_done = 1;
+        }
         compose_screen(g, 1);
         g->composed = 1;
+        perf_mark(P_CHARS);             /* tone and pictures */
         battle_draw_ui(g);
+        perf_mark(P_UPPER);             /* its windows */
         goto draw_windows;
     }
     if (g->menu_active) {
@@ -3937,17 +4185,23 @@ void game_draw(game *g)
     /* MV's startEncounterEffect hides the character sprites and the window
      * layer before zooming into the player. */
     int hide_chars = g->enc_effect > 0;
+    perf_mark(P_TILES);
     if (!hide_chars)
         draw_characters(g, 0);
 
+    perf_mark(P_CHARS);
     mv_render_view_upper(v, &g->map, &g->ts, g->camx, g->camy, g->frame / 30);
+    perf_mark(P_UPPER);
 
     if (!hide_chars) {
         draw_characters(g, 1);
         draw_icon(g);
         draw_balloon(g);
     }
+    perf_mark(P_CHARS);
     draw_light(g);
+    perf_mark(P_LIGHT);
+    perf_gpu += (unsigned)(light_todo || fog_todo);
     anim_draw(g);
 
     /* MV order: map, characters, upper tiles, pictures, weather, screen
@@ -3964,6 +4218,7 @@ void game_draw(game *g)
 draw_windows:
     if (backdrop_only)
         return;
+    perf_mark(P_EFFECTS);
     if (g->name_alpha > 0 && g->mapname_img && !battle_active()) {
         toned_rect(g, 8, 8, NAME_W, NAME_H, 0);
         blit_alpha(v, g->mapname_img, 8, 8, g->name_alpha);
@@ -4022,7 +4277,9 @@ draw_windows:
         number_draw(g);
 
     draw_fps(g);
+    perf_mark(P_WINDOWS);
     present(g);
+    perf_mark(P_OUTPUT);
 }
 
 int game_audit_map(game *g)
@@ -4088,8 +4345,57 @@ int game_check_tile_cache(game *g)
     return bad;
 }
 
+static int file_exists_cmp(void)        /* gpucmppng.txt: keep every map picture */
+{
+    FILE *f = fopen("gpucmppng.txt", "rb");
+    if (f)
+        fclose(f);
+    return f != NULL;
+}
+
+/* Test: the GE's last frame against the same frame made by the CPU. */
+void game_gpu_compare(game *g, const char *name)
+{
+    static uint32_t ge[VIEW_W * VIEW_H];
+    const uint32_t *f = plat_gpu_front();
+    if (!f) {
+        plat_log("gpucmp %s: CPU frame, why not %x", name, cpu_light_why);
+        return;
+    }
+    for (int y = 0; y < VIEW_H; y++)
+        for (int x = 0; x < VIEW_W; x++)
+            ge[y * VIEW_W + x] = f[y * 512 + x] | 0xFF000000u;
+    char path[64];
+    snprintf(path, sizeof(path), "shot_%s_cpu.png", name);
+    int gpu = !light_in_view;
+    game_dump_png(g, path);
+    unsigned worst = 0, sum = 0, over = 0;
+    for (int i = 0; i < VIEW_W * VIEW_H; i++)
+        for (int c = 0; c < 3; c++) {
+            int d = (int)(ge[i] >> (8 * c) & 255) - g->view->px[i * 4 + c];
+            if (d < 0)
+                d = -d;
+            sum += (unsigned)d;
+            over += d > 8;
+            if ((unsigned)d > worst)
+                worst = (unsigned)d;
+        }
+    if (name[0] == 'm' && worst <= 8 && !file_exists_cmp())
+        remove(path);
+    memcpy(g->view->px, ge, sizeof(ge));
+    snprintf(path, sizeof(path), "shot_%s_ge.png", name);
+    if (name[0] != 'm' || worst > 8 || file_exists_cmp())
+        img_save_png(g->view, path);
+    plat_log("gpucmp %s: light on GE %d, why not %x, worst %u, mean %u/1000, over 8: %u", name, gpu, cpu_light_why, worst,
+             (unsigned)((unsigned long long)sum * 1000 / (VIEW_W * VIEW_H * 3)), over);
+}
+
 int game_dump_png(game *g, const char *path)
 {
+    plat_gpu_wait();
+    if (!light_in_view)
+        light_rect(g, 0, 0, g->width, g->height);
+    light_in_view = 1;
     for (int y = 0; !tone_in_view && y < g->height; y++)
         for (int x = 0; x < g->width; x++) {
             int done = 0;
@@ -4566,6 +4872,7 @@ static void title_update(game *g, int buttons)
 
     const char *msg = g->title_sel <= 0 ? "Starting new game..." :
                                              "Loading save...";
+    plat_gpu_wait();
     img_fill(g->view, 0, 0, g->width, g->height, 0x000000FF);
     int tw = text_width(msg);
     text_draw_line(g->view, (g->width - tw) / 2, g->height / 2, msg,

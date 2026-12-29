@@ -1920,6 +1920,7 @@ static void draw_title(img_t *v, const char *s)
     int w = text_width(s) + 28;
     if (w < 150)
         w = 150;
+    game_lit_rect(BG, 240 - w / 2, 2, 241 + w / 2, 21);
     ui_window(v, 240 - w / 2, 2, w, 19, g_ui_base);
     ui_text_center_fit(v, 240, 15, s, 0xFFFFFFFF, w - 12);
 }
@@ -1932,6 +1933,7 @@ static void draw_list(img_t *v)
         B.scroll = row;
     if (row >= B.scroll + rows)
         B.scroll = row - rows + 1;
+    game_lit_rect(BG, 62, y0, 62 + 356, y0 + h);
     ui_window(v, 62, y0, 356, h, g_ui_base);
     for (int i = B.scroll * 2; i < B.list_n && i < (B.scroll + rows) * 2; i++) {
         int x = 70 + (i & 1) * 172, y = y0 + 7 + (i / 2 - B.scroll) * 14;
@@ -1953,6 +1955,16 @@ static void draw_list(img_t *v)
 static void draw_popups(img_t *v)
 {
     text_set_size(13);
+    int x0 = v->w, y0 = v->h, x1 = 0, y1 = 0;
+    for (int i = 0; i < B.popup_n; i++) {
+        int w = text_width(B.popups[i].s) / 2 + 4, x = B.popups[i].x, y = B.popups[i].y;
+        x0 = x - w < x0 ? x - w : x0;
+        x1 = x + w > x1 ? x + w : x1;
+        y0 = y - 34 < y0 ? y - 34 : y0;         /* they rise 16 pixels */
+        y1 = y + 8 > y1 ? y + 8 : y1;
+    }
+    if (x1 > x0)
+        game_lit_rect(BG, x0, y0, x1, y1);
     for (int i = 0; i < B.popup_n; i++) {
         int t = 80 - B.popups[i].ttl, rise = t < 16 ? t : 16;
         const char *s = B.popups[i].s;
@@ -1985,10 +1997,13 @@ void battle_draw_ui(struct game *g)
         alpha += B.ex == 1 ? 25 : -25;
         alpha = alpha < 0 ? 0 : alpha > 255 ? 255 : alpha;
         if (ex && alpha)
+            game_lit_rect(g, 9, 174, 11 + ex->w * 272 / 624, 176 + ex->h * 272 / 624);
+        if (ex && alpha)
             img_blit_scaled_ex(v, ex, 0, 0, ex->w, ex->h, 9, 174, ex->w * 272 / 624,
                                ex->h * 272 / 624, alpha, 0, 0);
     }
     if (!g->msg_active) {
+        game_lit_rect(g, 0, BUI_WIN_Y, v->w, BUI_WIN_Y + BUI_WIN_H);
         draw_status(v);
         ui_window(v, 0, BUI_WIN_Y, 90, BUI_WIN_H, g_ui_base);
         if (B.phase == P_INPUT) {

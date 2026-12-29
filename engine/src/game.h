@@ -200,6 +200,10 @@ void game_update(game *g, int buttons);
 void game_draw(game *g);
 void game_free(game *g);
 
+extern int gpu_off;
+void game_lit_rect(game *g, int x0, int y0, int x1, int y1);
+void game_perf_update(unsigned us);
+void game_gpu_compare(game *g, const char *name);
 int game_dump_png(game *g, const char *path);
 
 /* Test helper: renders the visible lower layer from scratch and returns how

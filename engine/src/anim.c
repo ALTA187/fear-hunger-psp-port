@@ -319,6 +319,22 @@ static void draw_play(struct game *g, const struct anim_play *p)
     /* 48 px of the original are 21 here in a battle and 32 on the map. */
     int num = p->battle ? 21 : 32;
     const int *frame = g_frames[def->first_frame + p->frame];
+    int x0 = g->width, y0 = g->height, x1 = 0, y1 = 0;
+    for (int i = 0; i < frame[1]; i++) {        /* the area it covers */
+        const anim_cell *c = &g_cells[frame[0] + i];
+        if (c->pattern < 0)
+            continue;
+        int size = 192 * c->scale / 100 * num / 48;
+        int cx = bx + c->x * num / 48, cy = by + c->y * num / 48;
+        size = size > 288 ? 288 : size;
+        int e = (c->rotation ? size * 3 / 4 : size / 2) + 2;
+        x0 = cx - e < x0 ? cx - e : x0;
+        y0 = cy - e < y0 ? cy - e : y0;
+        x1 = cx + e > x1 ? cx + e : x1;
+        y1 = cy + e > y1 ? cy + e : y1;
+    }
+    if (x1 > x0 && y1 > y0)
+        game_lit_rect(g, x0, y0, x1, y1);
     for (int i = 0; i < frame[1]; i++) {
         const anim_cell *c = &g_cells[frame[0] + i];
         if (c->pattern < 0)
@@ -352,6 +368,14 @@ static void draw_play(struct game *g, const struct anim_play *p)
                                c->blend == 1);
         }
     }
+}
+
+int anim_active(void)
+{
+    for (int i = 0; i < ANIM_ACTIVE; i++)
+        if (g_play[i].active)
+            return 1;
+    return 0;
 }
 
 void anim_draw(struct game *g)

@@ -795,6 +795,20 @@ const unsigned short *screen_tone_lut(void)
     return tone_lut[cur];
 }
 
+/* The tone as three offsets; 0 when it also takes colour away (gray). */
+int screen_tone_plain(int rgb[3])
+{
+    rgb[0] = E.tone.r;
+    rgb[1] = E.tone.g;
+    rgb[2] = E.tone.b;
+    return E.tone.gray == 0;
+}
+
+int screen_has_weather(void)
+{
+    return W.power > 0.01 || W.n != 0;
+}
+
 unsigned screen_tone_key(void)
 {
     if (!E.tone.r && !E.tone.g && !E.tone.b && !E.tone.gray)

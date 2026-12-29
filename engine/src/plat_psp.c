@@ -4,6 +4,8 @@
 #include <pspdebug.h>
 #include <pspdisplay.h>
 #include <pspge.h>
+#include <pspgu.h>
+#include <pspdmac.h>
 #include <pspkernel.h>
 #include <psppower.h>
 #include <psprtc.h>
@@ -367,8 +369,33 @@ void plat_present_rgb565(const uint16_t *fb, int w, int h)
     sceDisplayWaitVblankStart();
 }
 
+static unsigned g_vblank_us, g_ge_us;
+static unsigned g_flip_vc;              /* vblank count at the last flip */
+static int g_flipped, g_cpu_page;       /* g_cpu_page: the CPU made the shown frame */
+
+/* A flip shows at the next vblank; only then is the other page free. */
+static void flip_wait(void)
+{
+    if (g_flipped && sceDisplayGetVcount() == g_flip_vc) {
+        uint32_t t = plat_time_us();
+        sceDisplayWaitVblankStart();
+        g_vblank_us += plat_time_us() - t;
+    }
+    g_flipped = 0;
+}
+
+static void flip(void *page, int format)
+{
+    flip_wait();                        /* never two flips in one vblank */
+    sceDisplaySetFrameBuf(page, FB_WIDTH, format, PSP_DISPLAY_SETBUF_NEXTFRAME);
+    g_flip_vc = sceDisplayGetVcount();
+    g_flipped = 1;
+}
+
 uint16_t *plat_begin_frame(int *stride)
 {
+    plat_gpu_wait();
+    flip_wait();
     uint16_t *dst =
         (uint16_t *)((uintptr_t)g_fb + (g_fb_offset ? 0 : FB_WIDTH * 272 * 2));
     if (stride)
@@ -376,18 +403,174 @@ uint16_t *plat_begin_frame(int *stride)
     return dst;
 }
 
-static unsigned g_vblank_us;
-
 void plat_end_frame(void)
 {
     uint16_t *dst =
         (uint16_t *)((uintptr_t)g_fb + (g_fb_offset ? 0 : FB_WIDTH * 272 * 2));
-    sceDisplaySetFrameBuf(dst, FB_WIDTH, PSP_DISPLAY_PIXEL_FORMAT_565,
-                          PSP_DISPLAY_SETBUF_NEXTFRAME);
+    flip(dst, PSP_DISPLAY_PIXEL_FORMAT_565);
+    g_cpu_page = 1;
     g_fb_offset = g_fb_offset ? 0 : FB_WIDTH * 272 * 2;
+}
+
+/* --- graphics chip --------------------------------------------------------
+ * VRAM: two 16 bit pages for the CPU (above), then two 32 bit pages here. */
+#define GPU_PAGE(i) (FB_WIDTH * 272 * 2 * 2 + (i) * FB_WIDTH * 272 * 4)
+
+typedef struct { float u, v, x, y, z; } gpu_vert;
+#define GPU_VERT (GU_TEXTURE_32BITF | GU_VERTEX_32BITF | GU_TRANSFORM_2D)
+
+static unsigned g_gpu_list[4096] __attribute__((aligned(64)));
+static int g_gpu_ready, g_gpu_busy, g_gpu_page;
+
+/* One textured rectangle: texel = pixel * k + o.  The scene is cut into
+ * columns of 32 pixels, which suit the GE's small texture cache. */
+static void gpu_quad(int x0, int y0, int x1, int y1, float k, float o, int step)
+{
+    int n = (x1 - x0 + step - 1) / step;
+    gpu_vert *v = (gpu_vert *)sceGuGetMemory((int)(n * 2 * (int)sizeof(gpu_vert)));
+    gpu_vert *p = v;
+    for (int x = x0; x < x1; x += step, p += 2) {
+        int e = x + step < x1 ? x + step : x1;
+        p[0].x = (float)x;
+        p[0].y = (float)y0;
+        p[0].u = (float)x * k + o;
+        p[0].v = (float)y0 * k + o;
+        p[1].x = (float)e;
+        p[1].y = (float)y1;
+        p[1].u = (float)e * k + o;
+        p[1].v = (float)y1 * k + o;
+        p[0].z = p[1].z = 0;
+    }
+    sceGuDrawArray(GU_SPRITES, GPU_VERT, n * 2, NULL, v);
+}
+
+static void gpu_fill(unsigned rgb)
+{
+    struct { short x, y, z; } *v = sceGuGetMemory(2 * 6);
+    v[0].x = v[0].y = v[0].z = v[1].z = 0;
+    v[1].x = 480;
+    v[1].y = 272;
+    sceGuColor(0xFF000000u | rgb);
+    sceGuDrawArray(GU_SPRITES, GU_VERTEX_16BIT | GU_TRANSFORM_2D, 2, NULL, v);
+}
+
+static void gpu_scene_tex(const void *px)
+{
+    sceGuTexMode(GU_PSM_8888, 0, 0, 0);
+    sceGuTexImage(0, 512, 512, 480, px);
+    sceGuTexFilter(GU_NEAREST, GU_NEAREST);
+    sceGuDisable(GU_BLEND);
+}
+
+static void gpu_grid_tex(const void *px)
+{
+    sceGuTexImage(0, 128, 128, 128, px);
+    sceGuTexFilter(GU_LINEAR, GU_LINEAR);
+    sceGuEnable(GU_BLEND);
+}
+
+void plat_gpu_present(const plat_scene *s)
+{
+    plat_gpu_wait();
+    flip_wait();
+    if (!g_gpu_ready) {
+        sceGuInit();
+        g_gpu_ready = 1;
+    }
+    sceKernelDcacheWritebackAll();
+    sceGuStart(GU_DIRECT, g_gpu_list);
+    sceGuDrawBufferList(GU_PSM_8888, (void *)(uintptr_t)GPU_PAGE(g_gpu_page), FB_WIDTH);
+    sceGuOffset(2048 - 240, 2048 - 136);
+    sceGuViewport(2048, 2048, 480, 272);
+    sceGuSendCommandi(21, 0);           /* drawing region, else set by sceGuDispBuffer */
+    sceGuSendCommandi(22, 271 << 10 | 479);
+    sceGuScissor(0, 0, 480, 272);
+    sceGuEnable(GU_SCISSOR_TEST);
+    sceGuDisable(GU_DEPTH_TEST);
+    sceGuDisable(GU_ALPHA_TEST);
+    sceGuDisable(GU_CULL_FACE);
+    sceGuDisable(GU_DITHER);
+    sceGuDepthMask(GU_TRUE);
+    sceGuEnable(GU_TEXTURE_2D);
+    sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGB);
+    sceGuTexWrap(GU_CLAMP, GU_CLAMP);
+    sceGuTexFlush();
+    gpu_scene_tex(s->px);
+    gpu_quad(0, 0, 480, 272, 1.0f, 0.0f, 32);
+    /* Grid point i stands at the left edge of pixel 4i: the middle of texel i. */
+    if (s->fog) {
+        gpu_grid_tex(s->fog);
+        sceGuBlendFunc(GU_ADD, GU_FIX, GU_FIX, 0xFFFFFF, 0xFFFFFF);
+        gpu_quad(0, 0, 480, 272, 0.25f, 0.375f, 480);
+    }
+    if (s->light) {
+        gpu_grid_tex(s->light);
+        sceGuBlendFunc(GU_ADD, GU_DST_COLOR, GU_FIX, 0, 0);
+        gpu_quad(0, 0, 480, 272, 0.25f, 0.375f, 480);
+    }
+    unsigned add = 0, sub = 0;
+    for (int c = 0; c < 3; c++) {
+        int t = s->tone[c];
+        if (t > 0)
+            add |= (unsigned)(t > 255 ? 255 : t) << (8 * c);
+        else if (t < 0)
+            sub |= (unsigned)(t < -255 ? 255 : -t) << (8 * c);
+    }
+    if (add | sub) {
+        sceGuDisable(GU_TEXTURE_2D);
+        sceGuEnable(GU_BLEND);
+        if (add) {
+            sceGuBlendFunc(GU_ADD, GU_FIX, GU_FIX, 0xFFFFFF, 0xFFFFFF);
+            gpu_fill(add);
+        }
+        if (sub) {
+            sceGuBlendFunc(GU_REVERSE_SUBTRACT, GU_FIX, GU_FIX, 0xFFFFFF, 0xFFFFFF);
+            gpu_fill(sub);
+        }
+        sceGuEnable(GU_TEXTURE_2D);
+    }
+    if (s->rects && (s->fog || s->light || add || sub)) {
+        gpu_scene_tex(s->px);
+        for (int i = 0; i < s->rects; i++)
+            gpu_quad(s->rect[i].x0, s->rect[i].y0, s->rect[i].x1, s->rect[i].y1,
+                     1.0f, 0.0f, 32);
+    }
+    sceGuFinish();
+    g_gpu_busy = 1;
+}
+
+void plat_gpu_wait(void)
+{
+    if (!g_gpu_busy)
+        return;
     uint32_t t = plat_time_us();
-    sceDisplayWaitVblankStart();
-    g_vblank_us += plat_time_us() - t;
+    sceGuSync(GU_SYNC_FINISH, GU_SYNC_WAIT);
+    g_ge_us += plat_time_us() - t;
+    g_gpu_busy = 0;
+    flip((void *)((uintptr_t)g_fb + GPU_PAGE(g_gpu_page)), PSP_DISPLAY_PIXEL_FORMAT_8888);
+    g_gpu_page ^= 1;
+    g_cpu_page = 0;
+}
+
+/* By DMA, so that it is what the GE wrote (also in an emulator). */
+const uint32_t *plat_gpu_front(void)
+{
+    static uint32_t *copy;
+    unsigned bytes = FB_WIDTH * 272 * 4;
+    plat_gpu_wait();
+    if (g_cpu_page)
+        return NULL;
+    if (!copy && !(copy = memalign(64, bytes)))
+        return NULL;
+    sceKernelDcacheWritebackInvalidateRange(copy, bytes);
+    sceDmacMemcpy(copy, (void *)((uintptr_t)g_fb + GPU_PAGE(g_gpu_page ^ 1)), bytes);
+    sceKernelDcacheInvalidateRange(copy, bytes);
+    return copy;
+}
+
+unsigned plat_ge_us(void)
+{
+    return g_ge_us;
 }
 
 unsigned plat_vblank_us(void)

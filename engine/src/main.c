@@ -242,6 +242,7 @@ int main(void)
     if (!hooked || file_exists("splash.txt"))
         game_pretitle(&g);
     int demo = file_exists("demo.txt");
+    gpu_off = file_exists("nogpu.txt");
     int menu_demo = 0;
     int fx_demo = 0;
     int color_demo = 0;
@@ -538,6 +539,16 @@ int main(void)
         fclose(bf);
     }
 
+    /* Test hook: tint.txt = "r g b gray frame duration". */
+    int tint[6] = { 0 };
+    FILE *tnf = fopen("tint.txt", "rb");
+    if (tnf) {
+        if (fscanf(tnf, "%d %d %d %d %d %d", &tint[0], &tint[1], &tint[2], &tint[3],
+                   &tint[4], &tint[5]) != 6)
+            tint[4] = 0;
+        fclose(tnf);
+    }
+
     /* Test hook: anim.txt = "id [start_frame]", played above the player. */
     int anim_test_id = 0, anim_test_frame = 0, anim_played = 0;
     FILE *af = fopen("anim.txt", "rb");
@@ -780,6 +791,10 @@ int main(void)
          * Physical buttons apply to every tick; scripted/demo presses only to
          * the first tick, so edge-triggered menus still see one press. */
         pending_press |= press_bits;
+        if (tint[4] && frames == tint[4]) {
+            mv_tone to = { tint[0], tint[1], tint[2], tint[3] };
+            screen_start_tint(&to, tint[5]);
+        }
         if (anim_test_id && !anim_played && frames == anim_test_frame) {
             anim_start(&g, anim_test_id, g.px + MV_TILE / 2, g.py + MV_TILE);
             anim_played = 1;
@@ -809,6 +824,7 @@ int main(void)
             mv_tone none = {0, 0, 0, 0};
             if (k == 0)
                 screen_start_tint(&none, 0);
+            screen_change_weather("none", 0, 0);
             for (int p = 1; p <= 100; p++)
                 screen_erase_picture(p);
             g.fade_alpha = 0;
@@ -863,6 +879,7 @@ int main(void)
         if (steps == 8 && acc > 16)
             acc = 16;   /* do not spiral if the renderer is very slow */
         uint32_t u1 = plat_time_us();
+        game_perf_update(u1 - u0);
 
         battlehp_hook(&g);
         int early = frames < 3 || (frames < 1800 && frames % 60 == 0);
@@ -888,6 +905,10 @@ int main(void)
                      game_check_tile_cache(&g), mvw_us / 25);
             plat_log("mapview: work %u us", (mvw_us - (plat_vblank_us() - mvw_v)) / 25);
             debug_dump(&g, name);
+            if (file_exists("gpucmp.txt")) {
+                snprintf(name, sizeof(name), "m%d", frames / 40);
+                game_gpu_compare(&g, name);
+            }
         }
         if (mvw_n && frames % 40 == 14)
             mvw_v = plat_vblank_us();
@@ -926,6 +947,11 @@ int main(void)
         for (int i = 0; i < shot_n; i++) {
             if (frames == shot_at[i]) {
                 char name[32];
+                if (file_exists("gpucmp.txt")) {
+                    snprintf(name, sizeof(name), "f%d", frames);
+                    game_gpu_compare(&g, name);
+                    continue;
+                }
                 snprintf(name, sizeof(name), "shot_%d.png", frames);
                 game_dump_png(&g, name);
                 plat_log("shots: %d", frames);

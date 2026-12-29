@@ -15,7 +15,7 @@ CXXFLAGS = $(CFLAGS) -fno-exceptions -fno-rtti
 ASFLAGS = $(CFLAGS)
 LIBDIR =
 
-LIBS = -lpspkubridge -lpspdebug -lpspdisplay -lpspge -lpspctrl -lpsppower -lpsprtc -lpspgu -lpspaudio -lfreetype -lpng -lbz2 -lz -lm
+LIBS = -lpspgu -lpspdmac -lpspkubridge -lpspdebug -lpspdisplay -lpspge -lpspctrl -lpsppower -lpsprtc -lpspaudio -lfreetype -lpng -lbz2 -lz -lm
 LDFLAGS =
 
 EXTRA_TARGETS = EBOOT.PBP

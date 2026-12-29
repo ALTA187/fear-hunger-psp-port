@@ -30,6 +30,7 @@ int anim_start_battle(struct game *g, int animation_id, int cx, int feet,
 void anim_preload(int animation_id);
 int anim_preload_step(struct game *g);
 void anim_update(struct game *g);
+int anim_active(void);
 void anim_draw(struct game *g);
 
 #endif
