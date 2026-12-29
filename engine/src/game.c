@@ -1537,6 +1537,8 @@ static void locations_apply(game *g)
             }
 }
 
+static unsigned perf_load_us;  /* map loading, left out of the fps figures */
+
 int game_change_map(game *g, int map_id, int x, int y, int dir)
 {
     locations_store(g);
@@ -1638,6 +1640,7 @@ int game_change_map(game *g, int map_id, int x, int y, int dir)
         mv_char_preload(g->game_dir, g->map.events[i].sheet,
                         g->map.events[i].index);
     lt[5] = plat_time_ms();
+    perf_load_us += (lt[5] - lt[0]) * 1000;
     plat_log("map %03d: %u ms (json %u, tileset %u, sheets %u, events %u, "
              "characters %u)", map_id, (unsigned)(lt[5] - lt[0]),
              (unsigned)(lt[1] - lt[0]), (unsigned)(lt[2] - lt[1]),
@@ -4029,7 +4032,8 @@ static void perf_frame(game *g)
         now = 0;
     if (now != map || perf_n >= 300) {
         if (map && perf_n >= 60) {
-            unsigned el = plat_time_us() - perf_t0, n = perf_n;
+            unsigned el = plat_time_us() - perf_t0 - perf_load_us, n = perf_n;
+            perf_upd -= perf_load_us < perf_upd ? perf_load_us : perf_upd;
             plat_log("perf: %s %d, %u frames, %u.%u fps, us: update %u tiles %u chars %u upper %u"
                      " light %u effects %u windows %u output %u, wait ge %u vblank %u, light on ge %u, why not %x",
                      map < 0 ? "battle, map" : "map", abs(map), n, n * 1000000u / el,
@@ -4042,6 +4046,7 @@ static void perf_frame(game *g)
         map = now;
         memset(perf_us, 0, sizeof(perf_us));
         perf_n = perf_gpu = perf_upd = 0;
+        perf_load_us = 0;
         cpu_light_why = 0;
         perf_t0 = plat_time_us();
         perf_ge0 = plat_ge_us();

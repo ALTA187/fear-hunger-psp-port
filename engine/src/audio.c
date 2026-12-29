@@ -405,11 +405,12 @@ static struct bank *bank_find(const char *name)
     return NULL;
 }
 
-/* A free entry, after dropping the oldest sounds until `bytes` more fit. */
+/* A free entry, after dropping the oldest sounds until `bytes` more fit.
+ * Footsteps go last: they are small and heard all the time. */
 static struct bank *bank_room(int bytes)
 {
     for (;;) {
-        struct bank *empty = NULL, *old = NULL;
+        struct bank *empty = NULL, *old = NULL, *step = NULL;
         int sum = bytes;
         for (int i = 0; i < BANK_N; i++) {
             struct bank *b = &g_bank[i];
@@ -418,11 +419,14 @@ static struct bank *bank_room(int bytes)
                 continue;
             }
             sum += b->frames * b->ch * 2;
-            if (!b->users && (!old || b->used < old->used))
-                old = b;
+            struct bank **pick = strncmp(b->name, "footstep_", 9) ? &old : &step;
+            if (!b->users && (!*pick || b->used < (*pick)->used))
+                *pick = b;
         }
         if (empty && sum <= BANK_BYTES)
             return empty;
+        if (!old)
+            old = step;
         if (!old)
             return NULL;
         free(old->pcm);
@@ -669,6 +673,9 @@ static int se_thread(SceSize args, void *argp)
         }
         sceAudioOutputPannedBlocking(ch, PSP_AUDIO_VOLUME_MAX,
                                      PSP_AUDIO_VOLUME_MAX, out);
+        /* One step per block while sounds play too: a footstep that never
+         * stops would else be streamed from the card at every step. */
+        se_prepare();
     }
     return 0;
 }
