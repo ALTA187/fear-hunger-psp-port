@@ -320,6 +320,21 @@ void plat_vblank(void)
     sceDisplayWaitVblankStart();
 }
 
+/* The analog stick pushes one direction, the one it leans to most.  The
+ * middle is ignored: a worn stick does not rest at exactly 128. */
+#define STICK_DEAD 56
+
+static int stick_buttons(int lx, int ly)
+{
+    int x = lx - 128, y = ly - 128;
+    int ax = x < 0 ? -x : x, ay = y < 0 ? -y : y;
+    if (ax < STICK_DEAD && ay < STICK_DEAD)
+        return 0;
+    if (ax > ay)
+        return x < 0 ? PB_LEFT : PB_RIGHT;
+    return y < 0 ? PB_UP : PB_DOWN;
+}
+
 int plat_buttons(void)
 {
     sceCtrlPeekBufferPositive(&g_pad, 1);
@@ -349,6 +364,8 @@ int plat_buttons(void)
         out |= PB_L;
     if (b & PSP_CTRL_RTRIGGER)
         out |= PB_R;
+    if (!(out & (PB_UP | PB_DOWN | PB_LEFT | PB_RIGHT)))  /* D-pad wins */
+        out |= stick_buttons(g_pad.Lx, g_pad.Ly);
     return out;
 }
 
