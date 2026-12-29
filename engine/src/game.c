@@ -1310,6 +1310,8 @@ static const img_t *message_face(game *g)
     return g->face_img;
 }
 
+static int tone_todo, tone_rects;      /* defined with the tone code below */
+
 /* The PSP decodes every tileset synchronously, which can take several
  * seconds.  Paint a loading frame first so the transfer does not look like a
  * frozen/black screen (the FPS timer is reset after the load). */
@@ -1318,6 +1320,8 @@ static void show_loading(game *g, const char *label)
     if (!g->view)
         return;
     img_t *v = g->view;
+    plat_gpu_wait();            /* it may still be reading the last frame */
+    light_todo = fog_todo = tone_todo = tone_rects = 0;     /* last frame's */
     img_fill(v, 0, 0, v->w, v->h, 0x081018FF);
     int tw = text_width(label);
     text_draw_line(v, (v->w - tw) / 2, v->h / 2, label, 0xFFFFFFFF);
@@ -1330,6 +1334,7 @@ static void show_loading(game *g, const char *label)
     g->fade_alpha = 0;
     g->fade_target = 0;
     present(g);
+    plat_gpu_wait();            /* show it now, not after the load */
 }
 
 /* --- GameTime plugin: clock and day/night tint -------------------------- */
@@ -4885,6 +4890,7 @@ static void title_update(game *g, int buttons)
     text_draw_line(g->view, (g->width - tw) / 2, g->height / 2, msg,
                    0xFFFFFFFF);
     present(g);
+    plat_gpu_wait();            /* show it before the save or map is read */
     plat_log("title: %s", msg);
 
     if (g->title_sel <= 0) {
