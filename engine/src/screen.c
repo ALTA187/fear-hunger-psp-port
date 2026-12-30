@@ -435,6 +435,44 @@ static int picture_covers(const pic_t *p)
     return (int)(p->opacity * (l < r ? l : r) / 255);
 }
 
+int screen_small_pictures(int dst_w, int dst_h, int *x0, int *y0, int *x1, int *y1)
+{
+    int ax = dst_w, ay = dst_h, bx = 0, by = 0;
+    for (int i = 0; i < MV_MAX_PICTURES; i++) {
+        const pic_t *p = &P[i];
+        if (!p->used || !p->img || p->opacity <= 0.5f)
+            continue;
+        if (picture_covers(p))
+            return 0;           /* it brings black bars with it */
+        /* the same placing as draw_picture(); a turned one by its diagonal */
+        float w = p->img->w * p->sx / 100.0f, h = p->img->h * p->sy / 100.0f;
+        float cx = p->x * (272 / 624.0f) + 62 + (p->origin ? 0 : w / 2.0f);
+        float cy = p->y * (272 / 624.0f) + (p->origin ? 0 : h / 2.0f);
+        float rw = p->angle != 0.0f ? (fabsf(w) + fabsf(h)) / 2 : w / 2.0f;
+        float rh = p->angle != 0.0f ? (fabsf(w) + fabsf(h)) / 2 : h / 2.0f;
+        int l = (int)floorf(cx - rw), t = (int)floorf(cy - rh);
+        int r = (int)ceilf(cx + rw), b = (int)ceilf(cy + rh);
+        if (l < ax) ax = l;
+        if (t < ay) ay = t;
+        if (r > bx) bx = r;
+        if (b > by) by = b;
+    }
+    if (ax < 0) ax = 0;
+    if (ay < 0) ay = 0;
+    if (bx > dst_w) bx = dst_w;
+    if (by > dst_h) by = dst_h;
+    if (bx <= ax || by <= ay) {             /* all of them off the screen */
+        ax = ay = bx = by = 0;
+    }
+    if ((bx - ax) * (by - ay) > dst_w * dst_h / 4)
+        return 0;
+    *x0 = ax;
+    *y0 = ay;
+    *x1 = bx;
+    *y1 = by;
+    return 1;
+}
+
 void screen_draw_pictures(img_t *dst)
 {
     static int bars;            /* the sides are black already */

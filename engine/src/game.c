@@ -952,6 +952,7 @@ static uint32_t g_fog_tex[128 * 128] __attribute__((aligned(64)));
 static int light_todo, fog_todo;        /* present() still has to add them */
 int gpu_off;                            /* test: everything on the CPU */
 static int gpu_light_ok(game *g);
+static int pictures_late;      /* draw_pictures() left them for the windows */
 
 static void light_add(int cx, int cy, int radius, unsigned rgb)
 {
@@ -3426,8 +3427,13 @@ static int tone_done;
 static void draw_pictures(game *g)
 {
     tone_done = 0;
+    pictures_late = 0;
     if (!screen_has_pictures())
         return;
+    if (gpu_light_ok(g)) {      /* see draw_windows in game_draw() */
+        pictures_late = 1;
+        return;
+    }
     screen_apply_tone(g->view->px, g->width * g->height);
     tone_done = 1;
     screen_draw_pictures(g->view);
@@ -3612,6 +3618,16 @@ static void draw_fog(game *g, int battle)
  * them; windows call toned_rect() first. */
 static int cpu_light_why;               /* bits, for the log: what kept the light on the CPU */
 
+/* Small pictures are drawn like windows, over the lit scene, on the map only. */
+static int pictures_need_cpu(void)
+{
+    int x0, y0, x1, y1;
+    if (!screen_has_pictures())
+        return 0;
+    return battle_active() ||
+           !screen_small_pictures(VIEW_W, VIEW_H, &x0, &y0, &x1, &y1);
+}
+
 static int gpu_light_ok(game *g)
 {
     int tone[3], r, gg, b, a, dim = 0;
@@ -3620,9 +3636,9 @@ static int gpu_light_ok(game *g)
     screen_flash_rgba(&r, &gg, &b, &a);
     screen_weather_dim_table(&dim);
     int why = (g->fade_alpha > 0) | (g->enc_effect > 0) << 1 |
-              (g->choice_active || g->name_active || g->number_active) << 2 |
+              (g->name_active || g->number_active) << 2 |
               (g->timer_on || g->credits_n) << 3 |
-              !!screen_has_pictures() << 5 | !!screen_has_weather() << 6 |
+              pictures_need_cpu() << 5 | !!screen_has_weather() << 6 |
               !!screen_shake_x() << 7 | !screen_tone_plain(tone) << 8 |
               (a > 0) << 9 | !!dim << 10;
     cpu_light_why |= why;
@@ -3673,8 +3689,7 @@ static void compose_screen(game *g, int map)
         /* Usually the tone waits for present(), which applies it while it
          * converts the pixels; toned_rect() handles what is under windows. */
         if (fa > 0 || g->fade_alpha > 0 || dim || screen_shake_x() ||
-            g->choice_active || g->name_active || g->number_active ||
-            backdrop_only)
+            g->name_active || g->number_active || backdrop_only)
             screen_apply_tone(v->px, n);
         else
             tone_todo = 1;
@@ -4236,6 +4251,14 @@ draw_windows:
     if (backdrop_only)
         return;
     perf_mark(P_EFFECTS);
+    if (pictures_late) {                /* lowest of what lies over the light */
+        int x0, y0, x1, y1;
+        pictures_late = 0;
+        if (screen_small_pictures(VIEW_W, VIEW_H, &x0, &y0, &x1, &y1)) {
+            game_lit_rect(g, x0, y0, x1, y1);
+            screen_draw_pictures(v);
+        }
+    }
     if (g->name_alpha > 0 && g->mapname_img && !battle_active()) {
         toned_rect(g, 8, 8, NAME_W, NAME_H, 0);
         blit_alpha(v, g->mapname_img, 8, 8, g->name_alpha);

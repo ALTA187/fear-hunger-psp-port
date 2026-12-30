@@ -36,6 +36,9 @@ int screen_picture_moving(int id);
 
 int screen_has_pictures(void);
 void screen_draw_pictures(img_t *dst);
+/* The box around the pictures of a dst_w x dst_h frame, when all of them are
+ * ordinary small ones (a HUD, an icon); else 0. */
+int screen_small_pictures(int dst_w, int dst_h, int *x0, int *y0, int *x1, int *y1);
 
 /* --- screen effects (commands 223..225, 236) ---------------------------- */
 
