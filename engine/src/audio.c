@@ -39,7 +39,7 @@ static volatile int g_bgm_me;   /* 1 = audio/me, 0 = audio/bgm */
 
 /* SE requests go through a small ring; the SE thread mixes up to SE_VOICES of
  * them, so a cursor sound does not wait for (or cut) an attack sound. */
-#define SE_VOICES 3
+#define SE_VOICES 6
 #define SE_QUEUE 8
 #define SE_BLOCK 1024
 static struct {
@@ -115,6 +115,7 @@ static unsigned g_se_clock;
 static ogg_stream_t s_se[SE_VOICES];
 static struct voice {
     int playing, vol;
+    int foot;                           /* a footstep: the first to give way */
     unsigned started;
     struct bank *b;                     /* NULL: streamed from s_se[] */
     int at;                             /* in the bank: frame and fraction */
@@ -546,15 +547,25 @@ static void voice_stop(int i)
 
 static void se_start(const char *name, int vol, int pitch)
 {
-    int i = 0;
+    /* A free voice, else the oldest footstep's.  A footstep never cuts
+     * another sound off: it is left out instead. */
+    int foot = strncmp(name, "footstep_", 9) == 0;
+    int i = -1, old = 0, oldfoot = -1;
     for (int k = 0; k < SE_VOICES; k++) {
         if (!g_voice[k].playing) {
             i = k;
             break;
         }
-        if (g_voice[k].started < g_voice[i].started)
-            i = k;
+        if (g_voice[k].started < g_voice[old].started)
+            old = k;
+        if (g_voice[k].foot &&
+            (oldfoot < 0 || g_voice[k].started < g_voice[oldfoot].started))
+            oldfoot = k;
     }
+    if (i < 0)
+        i = oldfoot >= 0 ? oldfoot : foot ? -1 : old;
+    if (i < 0)
+        return;
     struct voice *v = &g_voice[i];
     if (v->playing)
         voice_stop(i);
@@ -586,6 +597,7 @@ static void se_start(const char *name, int vol, int pitch)
     v->frac = 0;
     v->vol = vol < 0 ? 0 : (vol > 100 ? 100 : vol);
     v->started = ++g_se_clock;
+    v->foot = foot;
     v->playing = 1;
     if (!v->b || strncmp(name, "footstep_", 9))    /* a log line per step is slow */
         plat_log("audio: se '%s' vol %d rate %d ch %d pitch %d%s", name, vol, rate,
