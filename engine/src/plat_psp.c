@@ -436,7 +436,7 @@ void plat_end_frame(void)
 typedef struct { float u, v, x, y, z; } gpu_vert;
 #define GPU_VERT (GU_TEXTURE_32BITF | GU_VERTEX_32BITF | GU_TRANSFORM_2D)
 
-static unsigned g_gpu_list[4096] __attribute__((aligned(64)));
+static unsigned g_gpu_list[8192] __attribute__((aligned(64)));
 static int g_gpu_ready, g_gpu_busy, g_gpu_page;
 
 /* One textured rectangle: texel = pixel * k + o.  The scene is cut into
@@ -484,6 +484,93 @@ static void gpu_grid_tex(const void *px)
     sceGuTexImage(0, 128, 128, 128, px);
     sceGuTexFilter(GU_LINEAR, GU_LINEAR);
     sceGuEnable(GU_BLEND);
+}
+
+/* One picture, in strips of 32 pixels like gpu_quad(). */
+static int g_gpu_pics;                  /* the GE still reads them */
+
+static void gpu_picture(const plat_pic *q)
+{
+    enum { STEP = 32 };
+    sceGuTexMode(GU_PSM_8888, 0, 0, 0);
+    sceGuTexFilter(GU_NEAREST, GU_NEAREST);
+    sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
+    sceGuColor((unsigned)q->alpha << 24 | 0xFFFFFFu);
+    sceGuEnable(GU_BLEND);
+    sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
+    for (int base = 0; base < q->w; base += 256) {
+        /* A texture is 512 texels wide at most: a wide picture is drawn in
+         * parts of 256, each with the texels after it for the last strip. */
+        int last = base + 256 >= q->w, x0 = q->x0, x1 = q->x1;
+        while (x0 < x1 && q->u + ((float)(x0 - q->x0) + 0.5f) * q->du < (float)base)
+            x0++;
+        while (!last && x1 > x0 &&
+               q->u + ((float)(x1 - 1 - q->x0) + 0.5f) * q->du >= (float)(base + 256))
+            x1--;
+        if (x0 >= x1)
+            continue;
+        sceGuTexImage(0, 512, 512, q->stride, (const unsigned *)q->px + base);
+        int n = (x1 - x0 + STEP - 1) / STEP;
+        gpu_vert *v = sceGuGetMemory((int)(n * 2 * (int)sizeof(gpu_vert))), *p = v;
+        for (int x = x0; x < x1; x += STEP, p += 2) {
+            int e = x + STEP < x1 ? x + STEP : x1;
+            p[0].x = (float)x;
+            p[1].x = (float)e;
+            p[0].y = (float)q->y0;
+            p[1].y = (float)q->y1;
+            p[0].u = q->u + (float)(x - q->x0) * q->du - (float)base;
+            p[1].u = q->u + (float)(e - q->x0) * q->du - (float)base;
+            p[0].v = q->v;
+            p[1].v = q->v + (float)(q->y1 - q->y0) * q->dv;
+            p[0].z = p[1].z = 0;
+        }
+        sceGuDrawArray(GU_SPRITES, GPU_VERT, n * 2, NULL, v);
+    }
+    sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGB);
+}
+
+static void gpu_bars(int black)
+{
+    struct { short x, y, z; } *v = sceGuGetMemory(4 * 6);
+    memset(v, 0, 4 * 6);
+    v[1].x = 62;
+    v[2].x = 418;
+    v[3].x = 480;
+    v[1].y = v[3].y = 272;
+    unsigned k = (unsigned)(256 - black);
+    k = k > 255 ? 255 : k;
+    sceGuDisable(GU_TEXTURE_2D);
+    sceGuEnable(GU_BLEND);
+    sceGuBlendFunc(GU_ADD, GU_FIX, GU_FIX, 0, k * 0x10101u);
+    sceGuColor(0xFF000000u);
+    sceGuDrawArray(GU_SPRITES, GU_VERTEX_16BIT | GU_TRANSFORM_2D, 4, NULL, v);
+    sceGuEnable(GU_TEXTURE_2D);
+}
+
+void plat_gpu_freeing(void)
+{
+    if (g_gpu_pics)
+        plat_gpu_wait();
+}
+
+void plat_gpu_copy(void *dst, int w, int h, const void *src, int sw, int sx, int sy)
+{
+    plat_gpu_wait();
+    if (!g_gpu_ready) {
+        sceGuInit();
+        g_gpu_ready = 1;
+    }
+    /* Out of the cache: an old line written back later would spoil the copy. */
+    sceKernelDcacheWritebackInvalidateAll();
+    sceGuStart(GU_DIRECT, g_gpu_list);
+    sceGuCopyImage(GU_PSM_8888, sx, sy, w, h, sw, (void *)(uintptr_t)src, 0, 0, w, dst);
+    sceGuTexSync();
+    sceGuFinish();
+}
+
+void plat_gpu_copy_wait(void)
+{
+    sceGuSync(GU_SYNC_FINISH, GU_SYNC_WAIT);
 }
 
 void plat_gpu_present(const plat_scene *s)
@@ -546,7 +633,12 @@ void plat_gpu_present(const plat_scene *s)
         }
         sceGuEnable(GU_TEXTURE_2D);
     }
-    if (s->rects && (s->fog || s->light || add || sub)) {
+    for (int i = 0; i < s->pics; i++)
+        gpu_picture(&s->pic[i]);
+    if (s->bars)
+        gpu_bars(s->bars);
+    g_gpu_pics = s->pics;
+    if (s->rects && (s->fog || s->light || add || sub || s->pics || s->bars)) {
         gpu_scene_tex(s->px);
         for (int i = 0; i < s->rects; i++)
             gpu_quad(s->rect[i].x0, s->rect[i].y0, s->rect[i].x1, s->rect[i].y1,
@@ -563,7 +655,7 @@ void plat_gpu_wait(void)
     uint32_t t = plat_time_us();
     sceGuSync(GU_SYNC_FINISH, GU_SYNC_WAIT);
     g_ge_us += plat_time_us() - t;
-    g_gpu_busy = 0;
+    g_gpu_busy = g_gpu_pics = 0;
     flip((void *)((uintptr_t)g_fb + GPU_PAGE(g_gpu_page)), PSP_DISPLAY_PIXEL_FORMAT_8888);
     g_gpu_page ^= 1;
     g_cpu_page = 0;

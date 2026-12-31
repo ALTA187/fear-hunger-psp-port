@@ -30,6 +30,8 @@ void img_free(img_t *im)
 {
     if (!im)
         return;
+    plat_gpu_freeing();
+    free(im->px4);
     free(im->px);
     free(im);
 }

@@ -42,34 +42,39 @@ typedef struct {
     char name[9][MV_NAME_MAX];
 } mv_tileset;
 
+/* The loops over all events (up to 328, every tick) read the first fields:
+ * they and the first letters of sheet[] share one 64 byte cache line. */
 typedef struct {
+    int erased;        /* command 214: gone until the map reloads */
+    int moving;
+    int stop_count, rt_forced;
+    int chase, hunt, ret;               /* see below */
+    int page_index;    /* page chosen for the current game state */
+    int move_type, freq;
+    int mpx, mpy;      /* pixel position while a move route animates */
+    int priority;      /* 0 below, 1 same, 2 above the characters */
+    int tile_id;
+    char sheet[MV_NAME_MAX];
     int id;
     int x, y;
-    int tile_id;
     int index;
     int direction;
-    char sheet[MV_NAME_MAX];
     int first_page;    /* index into the .evb page table */
     int page_count;
-    int page_index;    /* page chosen for the current game state */
-    int mpx, mpy;      /* pixel position while a move route animates */
-    int moving;
-    int erased;        /* command 214: gone until the map reloads */
     int applied;       /* page_index + 1 whose graphics are in use */
     int page_dir;      /* direction of the last page image */
-    int priority;      /* 0 below, 1 same, 2 above the characters */
     int pattern;       /* standing pattern of the page image */
     int step_anime, walk_anime, dir_fix, speed;
     int through;
     /* Current move route: [code, params...] arrays in rt_evb. */
     evb_t *rt_evb;
     const uint32_t *rt;
-    int rt_n, rt_i, rt_repeat, rt_skip, rt_wait, rt_forced;
-    int move_type, freq, stop_count, opacity, transparent;
+    int rt_n, rt_i, rt_repeat, rt_skip, rt_wait;
+    int opacity, transparent;
     /* YEP_EventChasePlayer: range, sight lock, alert and way back. */
-    int chase, hunt, alert, alert_witch, ret, ret_wait, sx, sy, sdir, path_wait;
+    int alert, alert_witch, ret_wait, sx, sy, sdir, path_wait;
     int follower_touch, no_steps, save_loc, moved;
-} mv_event;
+} __attribute__((aligned(64))) mv_event;
 
 typedef struct {
     int width, height;

@@ -731,6 +731,8 @@ int main(void)
     int dumped = 0, dumped2 = 0;
     int msg_dumped = 0, battle_dumped = 0, action_dumped = 0, enc_dumped = 0;
     int bench = file_exists("bench.txt");
+    extern int pages_check, pages_wrong, pages_kept;
+    pages_check = file_exists("pagecheck.txt");
 
     for (;;) {
         if (ev_id && frames >= ev_frame && !script_active()) {
@@ -923,6 +925,9 @@ int main(void)
         if (mvw_n && frames % 40 == 14)
             mvw_v = plat_vblank_us();
         frames++;
+        if (pages_check && frames % 300 == 0)
+            plat_log("pagecheck: map %d, %d refreshes kept, %d pages wrong", g.map_id,
+                     pages_kept, pages_wrong);
 
         static unsigned b_upd, b_draw, b_n, b_wait;
         b_upd += u1 - u0;

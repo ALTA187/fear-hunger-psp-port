@@ -253,6 +253,10 @@ void game_game_over(game *g);
 void game_new_game(game *g);
 void game_skip_title(game *g);
 void game_refresh_pages(game *g);
+void game_pages_forget(void);           /* the next refresh looks at every event */
+/* Events of the map that have a parallel page, in order. */
+extern short ev_par[MV_MAX_EVENTS];
+extern int ev_par_n;
 void game_show_message(game *g);
 /* Next page of the current message; returns 0 when it is the last page. */
 int game_message_advance(game *g);

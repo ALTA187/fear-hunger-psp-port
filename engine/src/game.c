@@ -396,9 +396,125 @@ static int party_has(int actor) { return battle_in_party(actor); }
 static img_t *over_img;
 int evt_only = -2;
 
+/* Which events have an autorun page, a parallel page or a light: most have
+ * none, so the loops of every tick need not look at them. */
+short ev_par[MV_MAX_EVENTS];
+int ev_par_n;
+static short ev_auto[MV_MAX_EVENTS], ev_light[MV_MAX_EVENTS];
+static int ev_auto_n, ev_light_n;
+
+/* Every condition of the map's pages once, and whether it held at the last
+ * refresh.  Counting events set pages_dirty in every tick, but the pages only
+ * change when one of these does. */
+#define COND_MAX 2048
+#define NOT_ZERO (-0x7FFFFFFF - 1)
+static struct { const int *p; int min; } cond[COND_MAX];    /* *p >= min or NOT_ZERO */
+static unsigned char cond_was[COND_MAX], cond_actor_was[32];
+static int cond_actor[32], cond_actor_n, cond_only;
+static int cond_n = -1;                 /* -1: refresh in any case */
+
+static void cond_add(const int *p, int min)
+{
+    if (cond_n < 0)
+        return;
+    for (int i = cond_n - 1; i >= 0; i--)
+        if (cond[i].p == p && cond[i].min == min)
+            return;
+    if (cond_n == COND_MAX) {
+        cond_n = -1;
+        return;
+    }
+    cond[cond_n].p = p;
+    cond_was[cond_n] = 2;
+    cond[cond_n++].min = min;
+}
+
+static void events_index(game *g)
+{
+    const evb_t *e = g->map.evb;
+    ev_par_n = ev_auto_n = ev_light_n = cond_n = cond_actor_n = 0;
+    cond_only = -3;                     /* the first refresh is a full one */
+    for (int i = 0; i < g->map.event_count; i++) {
+        const mv_event *ev = &g->map.events[i];
+        int par = 0, aut = 0;
+        for (int k = 0; k < ev->page_count; k++) {
+            const int32_t *p = e->pages[ev->first_page + k];
+            par |= p[PG_TRIGGER] == 4;
+            aut |= p[PG_TRIGGER] == 3;
+            if (p[PG_SW1])
+                cond_add(&g->switches[p[PG_SW1]], NOT_ZERO);
+            if (p[PG_SW2])
+                cond_add(&g->switches[p[PG_SW2]], NOT_ZERO);
+            if (p[PG_VAR])
+                cond_add(&g->variables[p[PG_VAR]], p[PG_VARVAL]);
+            if (p[PG_SELF])
+                cond_add(&g->self_sw[i * 4 + p[PG_SELF] - 1], NOT_ZERO);
+            if (p[PG_ITEM])
+                cond_add(&g->items[p[PG_ITEM]], 1);
+            if (p[PG_ACTOR]) {
+                int a = 0;
+                while (a < cond_actor_n && cond_actor[a] != p[PG_ACTOR])
+                    a++;
+                if (a == 32) {
+                    cond_n = -1;
+                } else if (a == cond_actor_n) {
+                    cond_actor_was[a] = 2;
+                    cond_actor[cond_actor_n++] = p[PG_ACTOR];
+                }
+            }
+        }
+        if (par)
+            ev_par[ev_par_n++] = (short)i;
+        if (aut)
+            ev_auto[ev_auto_n++] = (short)i;
+        if (e->lights[i][0] > 0)
+            ev_light[ev_light_n++] = (short)i;
+    }
+    plat_log("pages: %d conditions, %d parallel, %d autorun, %d lights", cond_n,
+             ev_par_n, ev_auto_n, ev_light_n);
+}
+
+static int conditions_same(void)
+{
+    if (cond_n < 0)
+        return 0;
+    int same = cond_only == evt_only;   /* evt_only: tests */
+    cond_only = evt_only;
+    for (int i = 0; i < cond_n; i++) {
+        int v = *cond[i].p, on = cond[i].min == NOT_ZERO ? v != 0 : v >= cond[i].min;
+        if (cond_was[i] != on) {
+            cond_was[i] = (unsigned char)on;
+            same = 0;
+        }
+    }
+    for (int i = 0; i < cond_actor_n; i++) {
+        int on = party_has(cond_actor[i]) != 0;
+        if (cond_actor_was[i] != on) {
+            cond_actor_was[i] = (unsigned char)on;
+            same = 0;
+        }
+    }
+    return same;
+}
+
+void game_pages_forget(void) { cond_only = -3; }
+
+int pages_check, pages_wrong, pages_kept;       /* test pagecheck.txt */
+
 void game_refresh_pages(game *g)
 {
     g->pages_dirty = 0;
+    if (conditions_same()) {
+        pages_kept++;
+        for (int i = 0; pages_check && i < g->map.event_count; i++) {
+            const mv_event *ev = &g->map.events[i];
+            if (!ev->erased && evt_only == -2 &&
+                ev->page_index != mv_page_pick(&g->map, ev, g->switches, g->variables,
+                                               g->self_sw, g->items, party_has))
+                pages_wrong++;
+        }
+        return;
+    }
     for (int i = 0; i < g->map.event_count; i++) {
         mv_event *ev = &g->map.events[i];
         if (ev->erased)
@@ -943,6 +1059,10 @@ static void events_step(game *g)
 #define LIGHT_W (VIEW_W / 4 + 1)
 #define LIGHT_H (VIEW_H / 4 + 1)
 static unsigned short g_light[LIGHT_H][LIGHT_W][3];
+/* The white and grey lights, one byte each: this one fits the PSP's 16 KB data
+ * cache.  light_join() adds it to g_light when someone needs that. */
+static unsigned char g_light1[LIGHT_H][LIGHT_W];
+static int light_split;
 
 static int light_grey;           /* every light so far is white or grey */
 
@@ -966,8 +1086,25 @@ static void light_add(int cx, int cy, int radius, unsigned rgb)
     if (y1 >= LIGHT_H) y1 = LIGHT_H - 1;
     int r2 = radius * radius, col[3] = {rgb >> 16 & 255, rgb >> 8 & 255, rgb & 255};
     float scale = 256.0f / (float)r2;
-    if (x0 <= x1 && y0 <= y1 && (col[0] != col[1] || col[1] != col[2]))
-        light_grey = 0;
+    if (x0 > x1 || y0 > y1)
+        return;
+    if (col[0] == col[1] && col[1] == col[2]) {
+        for (int y = y0; y <= y1; y++) {
+            int dy = y * 4 - cy, dy2 = dy * dy, dx = x0 * 4 - cx;
+            unsigned char *p = g_light1[y];
+            for (int x = x0; x <= x1; x++, dx += 4) {
+                int d2 = dx * dx + dy2;
+                if (d2 >= r2 || p[x] == 255)
+                    continue;
+                int v = p[x] + (col[0] * (256 - (int)((float)d2 * scale)) >> 8);
+                p[x] = (unsigned char)(v > 255 ? 255 : v);
+            }
+        }
+        return;
+    }
+    if (light_grey)
+        memset(g_light, 0, sizeof(g_light));
+    light_grey = 0;
     for (int y = y0; y <= y1; y++) {
         int dy = y * 4 - cy, dy2 = dy * dy, dx = x0 * 4 - cx;
         unsigned short *p = g_light[y][x0];
@@ -991,8 +1128,22 @@ static unsigned char g_fog[VIEW_H / 4 + 1][VIEW_W / 4 + 1];
 
 /* Fog, then the darkness around the lights, in one pass; x0 and x1 are
  * multiples of 4. */
+static void light_join(void)
+{
+    if (!light_split)
+        return;
+    light_split = 0;
+    for (int y = 0; y < LIGHT_H; y++)
+        for (int x = 0; x < LIGHT_W; x++)
+            for (int c = 0; c < 3; c++) {
+                int v = g_light1[y][x] + (light_grey ? 0 : g_light[y][x][c]);
+                g_light[y][x][c] = (unsigned short)(v > 255 ? 255 : v);
+            }
+}
+
 static void light_cpu(game *g, int fog, int x0, int y0, int x1, int y1)
 {
+    light_join();
     for (int y = y0; y < y1; y++) {
         const unsigned short *a = g_light[y / 4][x0 / 4], *b = g_light[y / 4 + 1][x0 / 4];
         const unsigned char *fa = g_fog[y / 4] + x0 / 4, *fb = g_fog[y / 4 + 1] + x0 / 4;
@@ -1055,21 +1206,20 @@ static int fire_flicker(void)
     return rand() % 8 ? 0 : -((rand() % 7 + 1) * 2 / 3);
 }
 
-static void draw_light(game *g)
+/* The brightness of every grid point; draw_light() uses it later. */
+static void light_grid(game *g)
 {
     /* The plugin only draws on maps that have a light source. */
     const evb_t *e = g->map.evb;
-    if (!g->map.light_n) {
-        draw_fog(g, 0);
+    if (!g->map.light_n)
         return;
-    }
-    int fog = fog_grid(g, 0);
-    memset(g_light, 0, sizeof(g_light));
-    light_grey = 1;
+    memset(g_light1, 0, sizeof(g_light1));
+    light_grey = light_split = 1;
     int flick = g->light_fire ? fire_flicker() : 0;
     light_add(g->px - g->camx + MV_TILE / 2, g->py - g->camy + MV_TILE / 2,
               g->light_radius * 2 / 3 + flick, 0xFFFFFF);
-    for (int i = 0; i < g->map.event_count; i++) {
+    for (int k = 0; k < ev_light_n && ev_light[k] < g->map.event_count; k++) {
+        int i = ev_light[k];
         const mv_event *ev = &g->map.events[i];
         const int32_t *l = e->lights[i];
         if (l[0] <= 0 || ev->erased || (l[2] && !g->light_on[l[2] & 255]))
@@ -1077,9 +1227,27 @@ static void draw_light(game *g)
         light_add(ev->mpx - g->camx + MV_TILE / 2, ev->mpy - g->camy + MV_TILE / 2,
                   l[0] * 2 / 3 + (l[3] ? fire_flicker() : 0), (unsigned)l[1]);
     }
+}
+
+static void draw_light(game *g)
+{
+    if (!g->map.light_n) {
+        draw_fog(g, 0);
+        return;
+    }
+    int fog = fog_grid(g, 0);
     if (gpu_light_ok(g)) {
         light_todo = 1;
         fog_todo = fog;
+        for (int y = 0; light_grey && y < LIGHT_H; y++) {
+            const unsigned char *s = g_light1[y];
+            uint32_t *d = g_light_tex + y * 128;
+            for (int x = 0; x < LIGHT_W; x++)
+                d[x] = 0xFF000000u | s[x] * 0x10101u;
+        }
+        if (light_grey)
+            return;
+        light_join();
         for (int y = 0; y < LIGHT_H; y++) {
             const unsigned short *s = g_light[y][0];
             uint32_t *d = g_light_tex + y * 128;
@@ -1623,6 +1791,7 @@ int game_change_map(game *g, int map_id, int x, int y, int dir)
         }
     }
     locations_apply(g);
+    events_index(g);
     game_refresh_pages(g);
     g->name_count = g->map.display_name[0] && !g->names_off ? 150 : 0;
     g->name_alpha = 0;
@@ -1955,6 +2124,7 @@ static void name_draw(game *g)
     if (!g->msg_img)
         return;
     int y = g->height - g->msg_img->h - 8;
+    toned_rect(g, 0, y, g->msg_img->w, g->msg_img->h, 1);
     img_fill(g->view, 0, y, g->msg_img->w, g->msg_img->h, 0x000000FF);
     blit_window(g, g->view, g->msg_img, g->msg_img->w, g->msg_img->h, 0, y);
 }
@@ -2058,6 +2228,7 @@ static void number_draw(game *g)
     if (!g->msg_img)
         return;
     int y = g->height - g->msg_img->h - 8;
+    toned_rect(g, 0, y, g->msg_img->w, g->msg_img->h, 1);
     img_fill(g->view, 0, y, g->msg_img->w, g->msg_img->h, 0x000000FF);
     blit_window(g, g->view, g->msg_img, g->msg_img->w, g->msg_img->h, 0, y);
 }
@@ -2685,7 +2856,8 @@ void game_update(game *g, int buttons)
     if (script_start_autorun_common(g))
         return;
     if (!g->moving && g->autorun_cd == 0) {
-        for (int i = 0; i < g->map.event_count; i++) {
+        for (int k = 0; k < ev_auto_n && ev_auto[k] < g->map.event_count; k++) {
+            int i = ev_auto[k];
             if (g->map.events[i].erased)
                 continue;
             int trig = 0, prio = 1;
@@ -3266,6 +3438,10 @@ static int tone_todo;                   /* present() still has to tone the scene
 static int light_in_view = 1;           /* 0: only the GE's page has the light */
 static int tone_in_view = 1;            /* 0: only the framebuffer has the tone */
 static int tone_rects;                  /* except in these (they are done) */
+static int pics_todo;                   /* present() still has to add the pictures */
+static int pics_in_view = 1;            /* 0: only the GE's page has them */
+static plat_pic pics[PLAT_PICS];
+static int pics_n, pics_bars;
 static struct { int x0, y0, x1, y1; } tone_rect[12];
 
 /* Call before drawing a window: tones the scene behind it, or only leaves it to
@@ -3299,6 +3475,22 @@ static inline uint32_t add_sat(uint32_t a, uint32_t b)
     uint32_t lo = (a & 0x7F7F7Fu) + (b & 0x7F7F7Fu), x = (a ^ b) & 0x808080u;
     uint32_t over = ((a & b) | (x & lo)) & 0x808080u;
     return (lo ^ x) | (over >> 7) * 255;
+}
+
+/* The CPU's pictures in one rectangle, without rectangles 0..n-1. */
+static void pics_rect(game *g, int x0, int y0, int x1, int y1, int n)
+{
+    int alone = 1;
+    for (int i = 0; i < n; i++)
+        alone &= tone_rect[i].x0 >= x1 || tone_rect[i].x1 <= x0 ||
+                 tone_rect[i].y0 >= y1 || tone_rect[i].y1 <= y0;
+    if (alone) {
+        screen_draw_pictures_in(g->view, x0, y0, x1, y1);
+        return;
+    }
+    for (int y = y0; y < y1; y++)
+        for (int x = x0, end; (end = free_span(y, &x, x1, n)) != 0; x = end)
+            screen_draw_pictures_in(g->view, x, y, end, y + 1);
 }
 
 /* Tones rectangle i, without what it shares with the ones before it. */
@@ -3341,7 +3533,7 @@ static void tone_one(game *g, int i)
 
 static void toned_rect(game *g, int x, int y, int w, int h, int opaque)
 {
-    if ((!tone_todo && !light_todo && !fog_todo) || tone_rects >= 12)
+    if ((!tone_todo && !light_todo && !fog_todo && !pics_todo) || tone_rects >= 12)
         return;
     if (x < 0) { w += x; x = 0; }
     if (y < 0) { h += y; y = 0; }
@@ -3358,6 +3550,8 @@ static void toned_rect(game *g, int x, int y, int w, int h, int opaque)
     tone_rect[i].y1 = y + h;
     if (!opaque && tone_todo)
         tone_one(g, i);
+    if (!opaque && pics_todo)
+        pics_rect(g, x, y, x + w, y + h, i);
 }
 
 /* Something is about to be drawn on the lit scene, before its tone. */
@@ -3625,7 +3819,8 @@ static int pictures_need_cpu(void)
     if (!screen_has_pictures())
         return 0;
     return battle_active() ||
-           !screen_small_pictures(VIEW_W, VIEW_H, &x0, &y0, &x1, &y1);
+           (!screen_small_pictures(VIEW_W, VIEW_H, &x0, &y0, &x1, &y1) &&
+            screen_gpu_pictures(pics, PLAT_PICS, &pics_bars) < 0);
 }
 
 static int gpu_light_ok(game *g)
@@ -3636,7 +3831,6 @@ static int gpu_light_ok(game *g)
     screen_flash_rgba(&r, &gg, &b, &a);
     screen_weather_dim_table(&dim);
     int why = (g->fade_alpha > 0) | (g->enc_effect > 0) << 1 |
-              (g->name_active || g->number_active) << 2 |
               (g->timer_on || g->credits_n) << 3 |
               pictures_need_cpu() << 5 | !!screen_has_weather() << 6 |
               !!screen_shake_x() << 7 | !screen_tone_plain(tone) << 8 |
@@ -3689,7 +3883,7 @@ static void compose_screen(game *g, int map)
         /* Usually the tone waits for present(), which applies it while it
          * converts the pixels; toned_rect() handles what is under windows. */
         if (fa > 0 || g->fade_alpha > 0 || dim || screen_shake_x() ||
-            g->name_active || g->number_active || backdrop_only)
+            backdrop_only)
             screen_apply_tone(v->px, n);
         else
             tone_todo = 1;
@@ -3846,6 +4040,11 @@ static void present(game *g)
                     g_fog_tex[y * 128 + x] = 0xFF000000u | g_fog[y][x] * 0x10101u;
         for (int c = 0; c < 3; c++)
             s.tone[c] = tone_todo ? tone[c] : 0;
+        s.pics = pics_todo ? pics_n : 0;
+        s.pic = pics;
+        s.bars = pics_todo ? pics_bars : 0;
+        pics_in_view = !pics_todo;
+        pics_todo = 0;
         s.rects = tone_rects;
         for (int i = 0; i < tone_rects; i++) {
             s.rect[i].x0 = (short)tone_rect[i].x0;
@@ -3859,7 +4058,10 @@ static void present(game *g)
         plat_gpu_present(&s);
         return;
     }
-    light_rect(g, 0, 0, g->width, g->height);   /* not on this path's terms */
+    if (pics_todo)                      /* not on this path's terms */
+        toned_rect(g, 0, 0, g->width, g->height, 0);
+    pics_todo = 0;
+    light_rect(g, 0, 0, g->width, g->height);
     light_todo = fog_todo = 0;
     light_in_view = 1;
     int stride = 0;
@@ -4070,6 +4272,25 @@ static void perf_frame(game *g)
     perf_n++;
 }
 
+/* Copying the ground: the CPU or the GE, whichever keeps the CPU busy for less
+ * time.  The first 64 frames try both in turn. */
+static unsigned ground_us[2], ground_n;
+
+static int ground_by_ge(void)
+{
+    return ground_n < 64 ? (int)(ground_n & 1) : ground_us[1] < ground_us[0];
+}
+
+static void ground_time(int ge, unsigned us)
+{
+    if (ground_n >= 64)
+        return;
+    if (ground_n >= 4)                  /* the very first ones set things up */
+        ground_us[ge] += us;
+    if (++ground_n == 64)
+        plat_log("ground copy: cpu %u us, ge %u us", ground_us[0] / 30, ground_us[1] / 30);
+}
+
 void game_draw(game *g)
 {
     img_t *v = g->view;
@@ -4077,8 +4298,8 @@ void game_draw(game *g)
     if (!backdrop_only)
         perf_frame(g);
     perf_t = plat_time_us();
-    light_todo = fog_todo = tone_todo = tone_rects = 0;
-    light_in_view = 1;
+    light_todo = fog_todo = tone_todo = tone_rects = pics_todo = 0;
+    light_in_view = pics_in_view = 1;
     mv_cache_tick();
     if (g->title_active) {
         title_draw(g);
@@ -4207,9 +4428,14 @@ void game_draw(game *g)
     }
     int ox = g->camx - camx0;
     int oy = g->camy - camy0;
+    /* The GE copies the ground while the CPU works on the light. */
+    int ge_copy = !g_par && !gpu_off && ground_by_ge();
+    unsigned copy_t = plat_time_us(), copy_us;
     if (g_par)
         parallax_blit(g, ox, oy);
-    for (int y = 0; y < v->h && !g_par; y++)
+    else if (ge_copy)
+        plat_gpu_copy(v->px, v->w, v->h, g_tile_img.px, TILE_CACHE_W, ox, oy);
+    for (int y = 0; y < v->h && !g_par && !ge_copy; y++)
         memcpy(v->px + (size_t)y * v->w * 4,
                g_tile_img.px + ((size_t)(y + oy) * TILE_CACHE_W + ox) * 4,
                (size_t)v->w * 4);
@@ -4217,6 +4443,15 @@ void game_draw(game *g)
     /* MV's startEncounterEffect hides the character sprites and the window
      * layer before zooming into the player. */
     int hide_chars = g->enc_effect > 0;
+    perf_mark(P_TILES);
+    copy_us = plat_time_us() - copy_t;
+    light_grid(g);
+    perf_mark(P_LIGHT);
+    copy_t = plat_time_us();
+    if (ge_copy)
+        plat_gpu_copy_wait();
+    if (!g_par && !gpu_off)
+        ground_time(ge_copy, copy_us + plat_time_us() - copy_t);
     perf_mark(P_TILES);
     if (!hide_chars)
         draw_characters(g, 0);
@@ -4257,6 +4492,14 @@ draw_windows:
         if (screen_small_pictures(VIEW_W, VIEW_H, &x0, &y0, &x1, &y1)) {
             game_lit_rect(g, x0, y0, x1, y1);
             screen_draw_pictures(v);
+        } else {
+            pics_n = tone_rects ? -1 : screen_gpu_pictures(pics, PLAT_PICS, &pics_bars);
+            if (pics_n >= 0) {
+                pics_todo = 1;
+            } else {                    /* an animation is under them */
+                game_lit_rect(g, 0, 0, VIEW_W, VIEW_H);
+                screen_draw_pictures(v);
+            }
         }
     }
     if (g->name_alpha > 0 && g->mapname_img && !battle_active()) {
@@ -4447,6 +4690,9 @@ int game_dump_png(game *g, const char *path)
                                   ((size_t)y * g->width + x) * 4, 1);
         }
     tone_in_view = 1;
+    if (!pics_in_view)
+        pics_rect(g, 0, 0, g->width, g->height, tone_rects);
+    pics_in_view = 1;
     return img_save_png(g->view, path);
 }
 

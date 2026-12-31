@@ -36,6 +36,7 @@ static void door_set(game *g, const mv_event *plr, const int *c, int ev, int dir
     game_timer_set(g, -1);
     memset(choice_text, 0, sizeof(choice_text));
     memset(choice_dis, 0, sizeof(choice_dis));
+    game_pages_forget();
     game_refresh_pages(g);
     for (int i = 0; i < g->map.event_count; i++) {
         mv_event *e = &g->map.events[i];

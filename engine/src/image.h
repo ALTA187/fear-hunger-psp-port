@@ -12,6 +12,7 @@ typedef struct {
     int h;
     int opaque;        /* 1 when every pixel has alpha 255 */
     unsigned char *px; /* RGBA, row major */
+    unsigned char *px4;    /* or NULL: a copy with rows of (w + 3) & ~3, for the GE */
 } img_t;
 
 /* Limits img_blit_scaled_ex() and img_blit_rot_ex() to a box of the target. */

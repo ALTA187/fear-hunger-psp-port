@@ -262,6 +262,8 @@ static void apply_tone_pixel(unsigned char *d, int tr, int tg, int tb, int gray)
 }
 
 /* Draws one picture with scale, rotation, opacity, blend and tone. */
+static int clip_on, clip[4];             /* screen_draw_pictures_in() */
+
 static void draw_picture(img_t *dst, const pic_t *p)
 {
     if (!p->img || p->opacity <= 0.5)
@@ -295,6 +297,14 @@ static void draw_picture(img_t *dst, const pic_t *p)
     if (y0 < 0) y0 = 0;
     if (x1 > dst->w) x1 = dst->w;
     if (y1 > dst->h) y1 = dst->h;
+    if (clip_on) {
+        if (x0 < clip[0]) x0 = clip[0];
+        if (y0 < clip[1]) y0 = clip[1];
+        if (x1 > clip[2]) x1 = clip[2];
+        if (y1 > clip[3]) y1 = clip[3];
+        if (x0 >= x1 || y0 >= y1)
+            return;
+    }
 
     int op = (int)(p->opacity + 0.5f);
     const unsigned char *src = p->img->px;
@@ -473,7 +483,8 @@ int screen_small_pictures(int dst_w, int dst_h, int *x0, int *y0, int *x1, int *
     return 1;
 }
 
-void screen_draw_pictures(img_t *dst)
+/* How black the pictures make the sides, 0..256. */
+static int side_bars(void)
 {
     static int bars;            /* the sides are black already */
     int pillar = 0, wide = 0;
@@ -482,7 +493,6 @@ void screen_draw_pictures(img_t *dst)
         pic_t *p = find_picture(id);
         if (!p)
             continue;
-        draw_picture(dst, p);
         int c = picture_covers(p);
         if (c > pillar)
             pillar = c;
@@ -498,19 +508,108 @@ void screen_draw_pictures(img_t *dst)
         bars = 0;
     if (bars && wide >= 2)
         pillar = 255;
-    if (!pillar)
+    return pillar + (pillar >> 7);
+}
+
+void screen_draw_pictures_in(img_t *dst, int x0, int y0, int x1, int y1)
+{
+    clip_on = 1;
+    clip[0] = x0;
+    clip[1] = y0;
+    clip[2] = x1;
+    clip[3] = y1;
+    for (int id = 1; id <= MV_MAX_PICTURES; id++) {
+        pic_t *p = find_picture(id);
+        if (p)
+            draw_picture(dst, p);
+    }
+    clip_on = 0;
+    int black = side_bars();
+    if (!black)
         return;
     /* A full-screen picture is 4:3: black bars hide the map beside it. */
-    unsigned k = 256 - (unsigned)(pillar + (pillar >> 7));
-    for (int y = 0; y < dst->h; y++)
-        for (int x = 0; x < dst->w; x++) {
-            if (x == 62)
-                x = 418;
+    unsigned k = 256 - (unsigned)black;
+    for (int y = y0; y < y1; y++)
+        for (int x = x0; x < x1; x++) {
+            if (x >= 62 && x < 418) {
+                x = 417;
+                continue;
+            }
             unsigned char *d = dst->px + ((size_t)y * dst->w + x) * 4;
             d[0] = (unsigned char)(d[0] * k >> 8);
             d[1] = (unsigned char)(d[1] * k >> 8);
             d[2] = (unsigned char)(d[2] * k >> 8);
         }
+}
+
+void screen_draw_pictures(img_t *dst)
+{
+    screen_draw_pictures_in(dst, 0, 0, dst->w, dst->h);
+}
+
+/* Which pixels first..last+1 of n have their middle inside at..at + size. */
+static void pixel_span(float at, float size, int n, short *first, short *end)
+{
+    int a = (int)ceilf(at - 0.5f), b = (int)ceilf(at + size - 0.5f);
+    *first = (short)(a < 0 ? 0 : a > n ? n : a);
+    *end = (short)(b < 0 ? 0 : b > n ? n : b);
+}
+
+int screen_gpu_pictures(plat_pic *out, int max, int *bars)
+{
+    int n = 0;
+    for (int id = 1; id <= MV_MAX_PICTURES; id++) {
+        pic_t *p = find_picture(id);
+        if (!p || !p->img || p->opacity <= 0.5f)
+            continue;
+        if (p->blend || p->angle != 0.0f || p->tone[0] || p->tone[1] || p->tone[2] ||
+            p->tone[3] || p->img->h > 512 || p->img->w > 1024)
+            return -1;
+        /* the same placing as draw_picture() */
+        img_t *im = p->img;
+        float w = im->w * p->sx / 100.0f, h = im->h * p->sy / 100.0f;
+        if (w < 1 || h < 1)
+            continue;
+        float ox = p->x * (272 / 624.0f) + 62, oy = p->y * (272 / 624.0f);
+        float left = p->origin ? ox - w / 2.0f : ox;
+        float top = p->origin ? oy - h / 2.0f : oy;
+        plat_pic q;
+        pixel_span(left, w, 480, &q.x0, &q.x1);
+        pixel_span(top, h, 272, &q.y0, &q.y1);
+        if (q.x0 >= q.x1 || q.y0 >= q.y1)
+            continue;
+        if (n == max)
+            return -1;
+        q.w = im->w;
+        q.h = im->h;
+        q.stride = (im->w + 3) & ~3;
+        if ((im->w & 3) || ((uintptr_t)im->px & 15)) {
+            if (!im->px4 && (im->px4 = plat_alloc((size_t)q.stride * im->h * 4)) != NULL)
+                for (int y = 0; y < im->h; y++) {
+                    memcpy(im->px4 + (size_t)y * q.stride * 4,
+                           im->px + (size_t)y * im->w * 4, (size_t)im->w * 4);
+                    memset(im->px4 + ((size_t)y * q.stride + im->w) * 4, 0,
+                           (size_t)(q.stride - im->w) * 4);
+                }
+            if (!im->px4 || ((uintptr_t)im->px4 & 15))
+                return -1;
+            q.px = im->px4;
+        } else {
+            q.px = im->px;
+        }
+        q.du = (float)im->w / w;
+        q.dv = (float)im->h / h;
+        /* A little to the right: centred pictures are often sampled exactly
+         * between two texels, where draw_picture() takes the second. */
+        q.u = ((float)q.x0 - left) * q.du + 0.02f;
+        q.v = ((float)q.y0 - top) * q.dv + 0.02f;
+        q.alpha = (int)(p->opacity + 0.5f);
+        if (q.alpha > 255)
+            q.alpha = 255;
+        out[n++] = q;
+    }
+    *bars = side_bars();
+    return n;
 }
 
 /* --- weather ------------------------------------------------------------ */

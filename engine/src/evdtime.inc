@@ -227,6 +227,7 @@ void script_evtime(struct game *g)
                 fprintf(evt_txt, "=== %d %d %d %d\n", c[0], c[1], c[2], v);
                 fflush(evt_txt);
             }
+            game_pages_forget();
             game_refresh_pages(g);
             unsigned char free_now[200] = {0};
             int k, last = -1;

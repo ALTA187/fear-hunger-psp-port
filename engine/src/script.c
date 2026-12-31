@@ -685,7 +685,14 @@ static void finish(void)
 static void start_ctx(ctx_t *c, evb_t *e, int list, int event_index)
 {
     evb_t *old = c->hold;
-    memset(c, 0, sizeof(*c));
+    if (c == ctxs) {
+        memset(c, 0, sizeof(*c));
+    } else {
+        /* Parallel events start about ten times per tick: what belongs to
+         * calls (most of the 1.6 KB) is written before it is read. */
+        memset(c, 0, offsetof(ctx_t, call_list));
+        memset(c->branch, 0, offsetof(ctx_t, call_ev) - offsetof(ctx_t, branch));
+    }
     c->hold = evb_ref(e);
     evb_unref(old);
     c->cur.e = e;
@@ -1483,7 +1490,8 @@ void script_update_parallel(game *g, int buttons)
     int map = g->map_id;
     if (orphan_message(g, buttons))
         g->btn_press = g->btn_repeat = 0;       /* the press is used up */
-    for (int i = 0; i < g->map.event_count; i++) {
+    for (int k = 0; k < ev_par_n && ev_par[k] < g->map.event_count; k++) {
+        int i = ev_par[k];
         const mv_event *ev = &g->map.events[i];
         int on = !ev->erased && ev->page_index >= 0 &&
                  g->map.evb->pages[ev->first_page + ev->page_index]

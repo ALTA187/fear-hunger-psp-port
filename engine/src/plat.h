@@ -58,15 +58,34 @@ void plat_end_frame(void);
  * + fog, x light, + or - tone; then the done rectangles without any of it.
  * fog and light are 128x128 RGBA grids with one texel per 4 pixels.  The CPU
  * may go on at once but must not touch the buffers before plat_gpu_wait(). */
+/* A picture over the toned scene: its texels from (u, v) on, du and dv per
+ * pixel, in the box x0..x1, y0..y1. */
+#define PLAT_PICS 8
+typedef struct {
+    const void *px;                     /* RGBA, 16 byte aligned */
+    int w, h, stride;                   /* stride: a multiple of 4, h <= 512 */
+    short x0, y0, x1, y1;
+    float u, v, du, dv;
+    int alpha;                          /* 1..255 */
+} plat_pic;
+
 typedef struct {
     const void *px;                     /* 480x272, 16 byte aligned */
     const void *fog, *light;            /* or NULL */
     int tone[3];                        /* -255..255 */
+    int pics;
+    const plat_pic *pic;
+    int bars;                           /* 0..256: how black the sides become */
     int rects;
     struct { short x0, y0, x1, y1; } rect[16];
 } plat_scene;
 void plat_gpu_present(const plat_scene *s);
 void plat_gpu_wait(void);
+void plat_gpu_freeing(void);            /* a picture's pixels are about to go */
+/* The GE copies w x h RGBA pixels from (sx, sy) of a picture sw wide.  Both
+ * must not be touched before plat_gpu_copy_wait(). */
+void plat_gpu_copy(void *dst, int w, int h, const void *src, int sw, int sx, int sy);
+void plat_gpu_copy_wait(void);
 const uint32_t *plat_gpu_front(void);   /* tests: the last finished frame, stride 512 */
 unsigned plat_ge_us(void);              /* time spent waiting for the GE so far */
 
