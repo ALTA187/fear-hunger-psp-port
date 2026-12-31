@@ -133,6 +133,7 @@ static struct {
 } g_build;
 static char g_pre_q[16][64];            /* sounds to open ahead of time */
 static volatile int g_pre_head, g_pre_tail;
+static volatile int g_pre_soon;    /* they are needed soon: do not wait for idle time */
 
 static void os_close(ogg_stream_t *s)
 {
@@ -667,6 +668,11 @@ static int se_thread(SceSize args, void *argp)
                 voice_stop(k);
         }
         if (!live) {
+            if (g_pre_soon) {           /* small steps, so the picture keeps moving */
+                g_pre_soon = se_prepare();
+                sceKernelDelayThread(15000);
+                continue;
+            }
             /* Only in the time the renderer leaves over. */
             sceKernelChangeThreadPriority(sceKernelGetThreadId(), 0x30);
             int more = se_prepare();
@@ -859,6 +865,11 @@ void audio_play_se_pitch(const char *name, int volume, int pitch)
         g_se_head = next;
     }
     sceKernelSignalSema(g_lock, 1);
+}
+
+void audio_preload_soon(void)
+{
+    g_pre_soon = 1;
 }
 
 void audio_preload_se(const char *name)

@@ -17,6 +17,8 @@ void audio_play_me(const char *name, int volume);
 void audio_play_se(const char *name, int volume);
 /* Opens the sound in idle time, so that playing it costs (almost) nothing. */
 void audio_preload_se(const char *name);
+/* The sounds given to audio_preload_se() are about to play: load them now. */
+void audio_preload_soon(void);
 /* The same for the system sounds of a battle. */
 void audio_preload_sys(void);
 void audio_play_se_pitch(const char *name, int volume, int pitch);

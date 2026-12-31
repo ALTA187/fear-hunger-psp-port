@@ -14,6 +14,10 @@ typedef struct {
     unsigned char *px; /* RGBA, row major */
 } img_t;
 
+/* Limits img_blit_scaled_ex() and img_blit_rot_ex() to a box of the target. */
+void img_clip(int x0, int y0, int x1, int y1);
+void img_clip_off(void);
+
 img_t *img_new(int w, int h);
 void img_free(img_t *im);
 

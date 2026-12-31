@@ -448,6 +448,21 @@ static void do_message(const evb_cmd *c)
 static char choice_text[MV_MAX_CHOICES][64];
 static unsigned char choice_dis[MV_MAX_CHOICES];
 
+/* While the player chooses there is time to load the animations and sounds of
+ * what follows (a coin toss opens 16 images). */
+static void preload_after_choice(void)
+{
+    const evb_cmd *q;
+    int found = 0;
+    for (int k = S.index, n = 0; n < 80 && (q = cmd_at(&S.cur, k)); k++, n++)
+        if (q->code == 212) {
+            anim_preload(pi(q, 1));
+            found = 1;
+        }
+    if (found)
+        audio_preload_soon();
+}
+
 static void do_choice(const evb_cmd *c)
 {
     game *g = G;
@@ -488,6 +503,8 @@ static void do_choice(const evb_cmd *c)
     S.choice_ind = ind;
     S.choice_cancel = cancel;
     S.wait = W_CHOICE;
+    if (!battle_active())
+        preload_after_choice();
 }
 
 /* Continues in the branch of the picked choice (-1: the cancel branch 403). */

@@ -480,6 +480,21 @@ void img_blit_scaled(img_t *dst, const img_t *src, int sx, int sy, int sw,
     img_blit_scaled_ex(dst, src, sx, sy, sw, sh, dx, dy, dw, dh, 255, 0, 0);
 }
 
+static int g_clip[4] = {0, 0, 1 << 20, 1 << 20};
+
+void img_clip(int x0, int y0, int x1, int y1)
+{
+    g_clip[0] = x0;
+    g_clip[1] = y0;
+    g_clip[2] = x1;
+    g_clip[3] = y1;
+}
+
+void img_clip_off(void)
+{
+    img_clip(0, 0, 1 << 20, 1 << 20);
+}
+
 void img_blit_scaled_ex(img_t *dst, const img_t *src, int sx, int sy, int sw,
                         int sh, int dx, int dy, int dw, int dh, int opacity,
                         int flip, int additive)
@@ -489,6 +504,10 @@ void img_blit_scaled_ex(img_t *dst, const img_t *src, int sx, int sy, int sw,
         return;
     int x0 = dx < 0 ? -dx : 0, x1 = dx + dw > dst->w ? dst->w - dx : dw;
     int y0 = dy < 0 ? -dy : 0, y1 = dy + dh > dst->h ? dst->h - dy : dh;
+    if (x0 < g_clip[0] - dx) x0 = g_clip[0] - dx;
+    if (y0 < g_clip[1] - dy) y0 = g_clip[1] - dy;
+    if (x1 > g_clip[2] - dx) x1 = g_clip[2] - dx;
+    if (y1 > g_clip[3] - dy) y1 = g_clip[3] - dy;
     /* The source column of every target column, computed once per call. */
     static int offs[512];
     for (int cx = x0; cx < x1; cx += 512) {
@@ -539,6 +558,10 @@ void img_blit_rot_ex(img_t *dst, const img_t *src, int sx, int sy, int sw,
     int r = (int)(sqrtf((float)dw * dw + (float)dh * dh) / 2.0f) + 1;
     int x0 = cx - r, x1 = cx + r;
     int y0 = cy - r, y1 = cy + r;
+    if (x0 < g_clip[0]) x0 = g_clip[0];
+    if (y0 < g_clip[1]) y0 = g_clip[1];
+    if (x1 > g_clip[2]) x1 = g_clip[2];
+    if (y1 > g_clip[3]) y1 = g_clip[3];
     if (x0 < 0) x0 = 0;
     if (y0 < 0) y0 = 0;
     if (x1 > dst->w) x1 = dst->w;

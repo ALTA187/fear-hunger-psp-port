@@ -1,5 +1,6 @@
 #include "anim.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -51,6 +52,7 @@ static struct anim_play {
 typedef struct {
     char key[80];
     img_t *img;
+    int x0, y0, x1, y1;     /* the part that is not transparent */
     unsigned used;
 } anim_cache_entry;
 
@@ -61,6 +63,7 @@ static int g_cache_miss;
 #define ANIM_WAITING 8
 static short g_waiting[ANIM_WAITING];   /* animations still to preload */
 static int g_waiting_n;
+static int g_waiting_left;              /* images they may still load */
 static const char *g_dir;
 
 void anim_init(const char *game_dir)
@@ -210,9 +213,27 @@ void anim_update(struct game *g)
     }
 }
 
+static void find_box(anim_cache_entry *e)
+{
+    const img_t *im = e->img;
+    e->x0 = e->y0 = e->x1 = e->y1 = 0;
+    if (!im)
+        return;
+    e->x0 = im->w;
+    e->y0 = im->h;
+    for (int y = 0; y < im->h; y++)
+        for (int x = 0; x < im->w; x++)
+            if (im->px[((size_t)y * im->w + x) * 4 + 3]) {
+                if (x < e->x0) e->x0 = x;
+                if (x >= e->x1) e->x1 = x + 1;
+                if (y < e->y0) e->y0 = y;
+                e->y1 = y + 1;
+            }
+}
+
 /* toned: battle animations sit on a scene that already has the screen tone;
  * on the map the tone comes later, over everything. */
-static const img_t *cell_image(struct game *g, const char *sheet, int cell,
+static const anim_cache_entry *cell_image(struct game *g, const char *sheet, int cell,
                                int toned, int additive)
 {
     static unsigned cache_tone;
@@ -232,7 +253,7 @@ static const img_t *cell_image(struct game *g, const char *sheet, int cell,
     for (int i = 0; i < ANIM_CACHE; i++)
         if (g_cache[i].key[0] && strcmp(g_cache[i].key, key) == 0) {
             g_cache[i].used = ++g_cache_clock;
-            return g_cache[i].img;
+            return &g_cache[i];
         }
     g_cache_miss = 1;
     char path[512];
@@ -257,8 +278,9 @@ static const img_t *cell_image(struct game *g, const char *sheet, int cell,
     if (g_cache[slot].img)
         img_free(g_cache[slot].img);
     g_cache[slot].img = im;
+    find_box(&g_cache[slot]);
     snprintf(g_cache[slot].key, sizeof(g_cache[slot].key), "%s", key);
-    return im;
+    return &g_cache[slot];
 }
 
 void anim_preload(int animation_id)
@@ -266,12 +288,16 @@ void anim_preload(int animation_id)
     const anim_def *def = find_def(animation_id);
     if (!def)
         return;
-    for (int i = 0; i < def->timing_count; i++)
-        if (g_strs[g_timings[def->first_timing + i].se])
-            audio_preload_se(g_strs + g_timings[def->first_timing + i].se);
+    for (int k = 0; k < 2 * def->timing_count; k++) {   /* frame 0 comes first */
+        const anim_timing *t = &g_timings[def->first_timing + k % def->timing_count];
+        if (g_strs[t->se] && (t->frame > 0) == (k >= def->timing_count))
+            audio_preload_se(g_strs + t->se);
+    }
     for (int i = 0; i < g_waiting_n; i++)
         if (g_waiting[i] == animation_id)
             return;
+    if (g_waiting_n == 0)
+        g_waiting_left = ANIM_CACHE;    /* more would push each other out */
     if (g_waiting_n < ANIM_WAITING)
         g_waiting[g_waiting_n++] = (short)animation_id;
 }
@@ -293,8 +319,11 @@ int anim_preload_step(struct game *g)
                 cell_image(g, sheet, c->pattern < 100 ? c->pattern
                                                       : c->pattern - 100,
                            0, c->blend == 1);
-                if (g_cache_miss)
+                if (g_cache_miss) {
+                    if (--g_waiting_left <= 0)
+                        g_waiting_n = 0;
                     return 1;
+                }
             }
         g_waiting_n--;
         memmove(g_waiting, g_waiting + 1,
@@ -303,7 +332,9 @@ int anim_preload_step(struct game *g)
     return 0;
 }
 
-static void draw_play(struct game *g, const struct anim_play *p)
+#define MAX_CELLS 32
+
+static void draw_play(struct game *g, const struct anim_play *p, int playing)
 {
     const anim_def *def = &g_defs[p->def];
     if (p->frame < 0 || p->frame >= def->frame_count)
@@ -319,55 +350,92 @@ static void draw_play(struct game *g, const struct anim_play *p)
     /* 48 px of the original are 21 here in a battle and 32 on the map. */
     int num = p->battle ? 21 : 32;
     const int *frame = g_frames[def->first_frame + p->frame];
+    static struct {
+        const img_t *im;
+        int cx, cy, size, x0, y0, x1, y1;
+    } part[MAX_CELLS];
+    int n = 0, count = frame[1] < MAX_CELLS ? frame[1] : MAX_CELLS;
     int x0 = g->width, y0 = g->height, x1 = 0, y1 = 0;
-    for (int i = 0; i < frame[1]; i++) {        /* the area it covers */
+    for (int i = 0; i < count; i++) {           /* where each cell is visible */
         const anim_cell *c = &g_cells[frame[0] + i];
-        if (c->pattern < 0)
-            continue;
-        int size = 192 * c->scale / 100 * num / 48;
-        int cx = bx + c->x * num / 48, cy = by + c->y * num / 48;
-        size = size > 288 ? 288 : size;
-        int e = (c->rotation ? size * 3 / 4 : size / 2) + 2;
-        x0 = cx - e < x0 ? cx - e : x0;
-        y0 = cy - e < y0 ? cy - e : y0;
-        x1 = cx + e > x1 ? cx + e : x1;
-        y1 = cy + e > y1 ? cy + e : y1;
-    }
-    if (x1 > x0 && y1 > y0)
-        game_lit_rect(g, x0, y0, x1, y1);
-    for (int i = 0; i < frame[1]; i++) {
-        const anim_cell *c = &g_cells[frame[0] + i];
+        part[i].im = NULL;
         if (c->pattern < 0)
             continue;
         const char *sheet = g_strs + (c->pattern < 100 ? def->sheet1 : def->sheet2);
-        int cell = c->pattern < 100 ? c->pattern : c->pattern - 100;
         if (!sheet[0])
             continue;
-        const img_t *im = cell_image(g, sheet, cell, 0,
-                                     c->blend == 1);
-        if (!im)
-            continue;
-        int size = 192 * c->scale / 100 * num / 48;
-        int ox = c->x * num / 48, oy = c->y * num / 48;
-        if (size < 1)
-            continue;
+        const anim_cache_entry *e =
+            cell_image(g, sheet, c->pattern < 100 ? c->pattern : c->pattern - 100,
+                       0, c->blend == 1);
         /* MV can draw a 576px cell; at 480x272 that fill cost is not worth
          * it.  Capping keeps the effect readable and the PSP above 20 fps. */
-        if (size > 288)
-            size = 288;
-        int dx = bx + ox - size / 2;
-        int dy = by + oy - size / 2;
-        if (c->rotation) {
+        int size = 192 * c->scale / 100 * num / 48;
+        size = size > 288 ? 288 : size;
+        if (!e->img || e->x1 <= e->x0 || size < 1)
+            continue;
+        int cx = bx + c->x * num / 48, cy = by + c->y * num / 48;
+        float kx = (float)size / e->img->w, ky = (float)size / e->img->h;
+        float u0 = e->x0 * kx - size / 2, u1 = e->x1 * kx - size / 2;
+        float v0 = e->y0 * ky - size / 2, v1 = e->y1 * ky - size / 2;
+        if (c->mirror) {
+            float u = u0;
+            u0 = -u1;
+            u1 = -u;
+        }
+        if (c->rotation) {                      /* the box around the turned box */
+            float rad = c->rotation * 3.14159265f / 180.0f;
+            float co = cosf(rad), si = sinf(rad);
+            float mu = (u0 + u1) / 2, mv = (v0 + v1) / 2;
+            float hu = (u1 - u0) / 2, hv = (v1 - v0) / 2;
+            float mx = mu * co - mv * si, my = mu * si + mv * co;
+            float hx = fabsf(hu * co) + fabsf(hv * si);
+            float hy = fabsf(hu * si) + fabsf(hv * co);
+            u0 = mx - hx;
+            u1 = mx + hx;
+            v0 = my - hy;
+            v1 = my + hy;
+        }
+        part[i].x0 = cx + (int)floorf(u0) - 2;
+        part[i].y0 = cy + (int)floorf(v0) - 2;
+        part[i].x1 = cx + (int)ceilf(u1) + 2;
+        part[i].y1 = cy + (int)ceilf(v1) + 2;
+        part[i].im = e->img;
+        part[i].cx = cx;
+        part[i].cy = cy;
+        part[i].size = size;
+        x0 = part[i].x0 < x0 ? part[i].x0 : x0;
+        y0 = part[i].y0 < y0 ? part[i].y0 : y0;
+        x1 = part[i].x1 > x1 ? part[i].x1 : x1;
+        y1 = part[i].y1 > y1 ? part[i].y1 : y1;
+        n++;
+    }
+    /* The scene is lit under the cells before they are drawn: one box each for
+     * a pair of coins, else one for all (there is room for a dozen boxes). */
+    if (n > 2 || (n > 0 && playing > 1))
+        game_lit_rect(g, x0, y0, x1, y1);
+    else
+        for (int i = 0; i < count; i++)
+            if (part[i].im)
+                game_lit_rect(g, part[i].x0, part[i].y0, part[i].x1, part[i].y1);
+    for (int i = 0; i < count; i++) {
+        const anim_cell *c = &g_cells[frame[0] + i];
+        const img_t *im = part[i].im;
+        int size = part[i].size;
+        if (!im)
+            continue;
+        img_clip(part[i].x0, part[i].y0, part[i].x1, part[i].y1);
+        if (c->rotation)
             img_blit_rot_ex(g->view, im, 0, 0, im->w, im->h,
-                            bx + ox, by + oy, size, size,
+                            part[i].cx, part[i].cy, size, size,
                             c->rotation, c->opacity, c->mirror,
                             c->blend == 1);
-        } else {
-            img_blit_scaled_ex(g->view, im, 0, 0, im->w, im->h, dx, dy,
+        else
+            img_blit_scaled_ex(g->view, im, 0, 0, im->w, im->h,
+                               part[i].cx - size / 2, part[i].cy - size / 2,
                                size, size, c->opacity, c->mirror,
                                c->blend == 1);
-        }
     }
+    img_clip_off();
 }
 
 int anim_active(void)
@@ -382,10 +450,10 @@ void anim_draw(struct game *g)
 {
     int busy = 0;
     for (int i = 0; i < ANIM_ACTIVE; i++)
-        if (g_play[i].active) {
-            draw_play(g, &g_play[i]);
-            busy = 1;
-        }
-    if (!busy)
+        busy += g_play[i].active != 0;
+    for (int i = 0; i < ANIM_ACTIVE; i++)
+        if (g_play[i].active)
+            draw_play(g, &g_play[i], busy);
+    if (!busy || g->choice_active)
         anim_preload_step(g);
 }
