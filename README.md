@@ -31,8 +31,8 @@ are optional: put your own in `engine/xmb/` (`ICON0.PNG`, `PIC1.PNG`, `SND0.AT3`
 ### Encrypted copies
 
 RPG Maker MV can encrypt a game's pictures (`.rpgmvp`) and sounds (`.rpgmvo`). Since v1.1.0 the converter opens
-them by itself, with the key in your own copy's `data/System.json`. No key is included here. This was tested with an
-encrypted test copy, but has not yet been confirmed with a Steam copy. If it fails for you, please open an
+them by itself, with the key in your own copy's `data/System.json`. No key is included here. A user has confirmed that
+it works with an encrypted Steam copy. If it fails for you, please open an
 [issue](https://github.com/ALTA187/fear-hunger-psp-port/issues) with the text from the converter's window. Do not
 attach game files.
 
@@ -46,8 +46,9 @@ folder, press **Convert**, and it makes the complete `FEARHUNGER` folder. Downlo
 ## Status
 
 Exploration, battles, menus, saving and the endings work. The game rules were compared with the original game
-automatically, mostly in PPSSPP. Not included: the intro video, the effects of the "Filter Effects" option, and
-some of the save slots. The game has not yet been played through from start to finish.
+automatically, mostly in PPSSPP. Since v1.2.0 light, fog and screen tint are drawn by the PSP's graphics chip; crowded
+maps can still drop to about 20-25 FPS on a real PSP. Not included: the intro video, the effects of the "Filter
+Effects" option, and some of the save slots. The game has not yet been played through from start to finish.
 
 ## Credits and copyright
 
@@ -55,4 +56,6 @@ some of the save slots. The game has not yet been played through from start to f
 - RPG Maker MV was developed by KADOKAWA and Yoji Ojima, and published by Degica.
 - PSP is a trademark of Sony. This project is not affiliated with Sony.
 - `engine/third_party/ogg` and `engine/third_party/tremor` © Xiph.Org Foundation; see the `COPYING` file in each.
+- Thanks to [pav1388](https://github.com/pav1388) for testing the v1.2.0 changes on a real PSP Street and sending the logs behind
+  them.
 - PSP porting reference: [universal-ps2-recompiler](https://github.com/SandstoneDev/universal-ps2-recompiler) by SandstoneDev.
