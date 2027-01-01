@@ -25,3 +25,4 @@ save*.dat
 config.dat
 log.txt
 __pycache__/
+*.d

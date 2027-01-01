@@ -34,6 +34,13 @@ PSP_LARGE_MEMORY = 1
 PSPSDK = $(shell psp-config --pspsdk-path)
 include $(PSPSDK)/lib/build.mak
 
+# A changed header rebuilds every file that includes it (the .d files), and a
+# changed Makefile rebuilds everything: objects that disagree about a struct
+# link without an error and crash at the start.
+CFLAGS += -MMD -MP
+$(OBJS): Makefile
+-include $(OBJS:.o=.d)
+
 src/script.o: src/evdiff.inc src/evdtime.inc
 
 # exact arithmetic: 0.9 must stay 0.9 when damage is rounded
