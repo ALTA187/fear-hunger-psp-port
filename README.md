@@ -46,8 +46,9 @@ folder, press **Convert**, and it makes the complete `FEARHUNGER` folder. Downlo
 ## Status
 
 Exploration, battles, menus, saving and the endings work. The game rules were compared with the original game
-automatically, mostly in PPSSPP. Since v1.2.0 light, fog and screen tint are drawn by the PSP's graphics chip; crowded
-maps can still drop to about 20-25 FPS on a real PSP. Not included: the intro video, the effects of the "Filter
+automatically, mostly in PPSSPP. Since v1.2.0 light, fog and screen tint are drawn by the PSP's graphics chip. In a
+test of v1.3.0 on a real PSP Street most maps averaged about 38-50 FPS, battles about 43 and the intro about 30, with
+slower moments in between; large maps take 2-4 seconds to load. Not included: the intro video, the effects of the "Filter
 Effects" option, and some of the save slots. The game has not yet been played through from start to finish.
 
 ## Credits and copyright
@@ -56,6 +57,6 @@ Effects" option, and some of the save slots. The game has not yet been played th
 - RPG Maker MV was developed by KADOKAWA and Yoji Ojima, and published by Degica.
 - PSP is a trademark of Sony. This project is not affiliated with Sony.
 - `engine/third_party/ogg` and `engine/third_party/tremor` © Xiph.Org Foundation; see the `COPYING` file in each.
-- Thanks to [pav1388](https://github.com/pav1388) for testing the v1.2.0 changes on a real PSP Street and sending the logs behind
-  them.
+- Thanks to [pav1388](https://github.com/pav1388) for testing the v1.2.0 and v1.3.0 changes on a real PSP Street and sending the
+  logs behind them.
 - PSP porting reference: [universal-ps2-recompiler](https://github.com/SandstoneDev/universal-ps2-recompiler) by SandstoneDev.
