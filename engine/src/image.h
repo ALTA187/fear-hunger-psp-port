@@ -22,11 +22,20 @@ void img_clip_off(void);
 img_t *img_new(int w, int h);
 void img_free(img_t *im);
 
-/* Decodes a PNG file. Returns 0 on success, negative on error. */
+/* Decodes the picture at path (x.png).  x.fhi, the converter's quickly loaded
+ * copy, is used when it is there.  Returns 0 on success, negative on error;
+ * IMG_MISSING when there is no such file. */
+#define IMG_MISSING (-2)
 int img_load_png(img_t **out, const char *path);
 
 /* Same, but keeps only the first max_h rows (0 = all of them). */
 int img_load_png_rows(img_t **out, const char *path, int max_h);
+
+/* Same as img_load_png(), without a log line when there is no such file. */
+int img_load_if(img_t **out, const char *path);
+
+/* Logs what the pictures loaded since the last call cost, and starts anew. */
+void img_stat_log(const char *what);
 
 /* Writes an 8-bit RGBA PNG. Returns 0 on success. */
 int img_save_png(const img_t *im, const char *path);

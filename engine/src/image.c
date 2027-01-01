@@ -158,12 +158,244 @@ static unsigned be32(const unsigned char *b)
  * a 768x768 sheet), which ran the PSP heap dry on maps with many sheets. */
 #define PNG_IN 16384
 
+static struct {
+    int files, fhi;
+    unsigned bytes, px, open, read, all;      /* open, read, all: microseconds */
+} g_stat;
+
+void img_stat_log(const char *what)
+{
+    if (g_stat.files)
+        plat_log("images, %s: %d files (%d fhi), %u KB read, %u KB pixels, "
+                 "ms: open %u read %u unpack %u", what, g_stat.files, g_stat.fhi,
+                 g_stat.bytes / 1024, g_stat.px / 256, g_stat.open / 1000,
+                 g_stat.read / 1000,
+                 (g_stat.all - g_stat.open - g_stat.read) / 1000);
+    memset(&g_stat, 0, sizeof(g_stat));
+}
+
+static FILE *stat_open(const char *path)
+{
+    uint32_t t = plat_time_us();
+    FILE *f = fopen(path, "rb");
+    g_stat.open += plat_time_us() - t;
+    return f;
+}
+
+static size_t stat_read(void *buf, size_t n, FILE *f)
+{
+    uint32_t t = plat_time_us();
+    size_t got = fread(buf, 1, n, f);
+    g_stat.read += plat_time_us() - t;
+    g_stat.bytes += got;
+    return got;
+}
+
+/* --- .fhi ------------------------------------------------------------------
+ * Run lengths instead of deflate: most of a PNG's load time was unpacking it.
+ *   "FHI1", u16 width, u16 height, u16 rows per block, u16 0
+ *   per block: u32 colour bytes, u32 alpha bytes (0 = alpha is 255), then both
+ * Both are TGA packets, which end with their row: a byte c, then c + 1 values
+ * (c < 128) or one value for c - 127 pixels.  Colour values are R, G, B. */
+#define FHI_IN (132 * 1024)     /* more than any block, see convert_fh.py */
+
+typedef struct {
+    FILE *f;
+    unsigned char *buf;
+    size_t at, end;
+} fhi_in;
+
+static unsigned char *fhi_need(fhi_in *s, size_t n)
+{
+    if (s->end - s->at < n) {
+        if (n > FHI_IN)
+            return NULL;
+        memmove(s->buf, s->buf + s->at, s->end - s->at);
+        s->end -= s->at;
+        s->at = 0;
+        s->end += stat_read(s->buf + s->end, FHI_IN - s->end, s->f);
+        if (s->end < n)
+            return NULL;
+    }
+    return s->buf + s->at;
+}
+
+static inline uint32_t get32(const unsigned char *p)
+{
+    uint32_t v;
+    memcpy(&v, p, 4);
+    return v;
+}
+
+static const unsigned char *fhi_colour(const unsigned char *s,
+                                       const unsigned char *end, uint32_t *d,
+                                       int w)
+{
+    while (w > 0) {
+        if (end - s < 4)
+            return NULL;
+        int c = *s++, n = (c & 127) + 1;
+        if (n > w)
+            return NULL;
+        w -= n;
+        if (c & 128) {
+            uint32_t v = s[0] | (uint32_t)s[1] << 8 | (uint32_t)s[2] << 16;
+            s += 3;
+            while (n--)
+                *d++ = v;
+            continue;
+        }
+        if (end - s < n * 3)
+            return NULL;
+        for (; n >= 4; n -= 4, s += 12, d += 4) {
+            uint32_t a = get32(s), b = get32(s + 4), e = get32(s + 8);
+            d[0] = a & 0xFFFFFF;
+            d[1] = a >> 24 | (b & 0xFFFF) << 8;
+            d[2] = b >> 16 | (e & 0xFF) << 16;
+            d[3] = e >> 8;
+        }
+        for (; n > 0; n--, s += 3)
+            *d++ = s[0] | (uint32_t)s[1] << 8 | (uint32_t)s[2] << 16;
+    }
+    return s;
+}
+
+static const unsigned char *fhi_alpha(const unsigned char *s,
+                                      const unsigned char *end, uint32_t *d,
+                                      int w, unsigned *all)
+{
+    while (w > 0) {
+        if (end - s < 2)
+            return NULL;
+        int c = *s++, n = (c & 127) + 1;
+        if (n > w || (!(c & 128) && end - s < n))
+            return NULL;
+        w -= n;
+        if (c & 128) {
+            uint32_t v = (uint32_t)*s << 24;
+            *all &= *s++;
+            if (v)
+                for (int i = 0; i < n; i++)
+                    d[i] |= v;
+            d += n;
+            continue;
+        }
+        while (n--) {
+            *all &= *s;
+            *d++ |= (uint32_t)*s++ << 24;
+        }
+    }
+    return s;
+}
+
+static int fhi_load(img_t **out, FILE *f, const char *path, int max_h)
+{
+    fhi_in in = {f, (unsigned char *)plat_alloc(FHI_IN), 0, 0};
+    const char *why = "out of memory";
+    img_t *im = NULL;
+    unsigned all = 255;
+    int w = 0, h = 0, y = 0, rows;
+    unsigned char *p;
+    if (!in.buf)
+        goto done;
+    setvbuf(f, NULL, _IONBF, 0);
+    why = "bad file";
+    if (!(p = fhi_need(&in, 12)) || memcmp(p, "FHI1", 4) != 0)
+        goto done;
+    w = p[4] | p[5] << 8;
+    h = p[6] | p[7] << 8;
+    rows = p[8] | p[9] << 8;
+    in.at += 12;
+    if (!w || !h || !rows || w > 8192 || h > 8192)
+        goto done;
+    if (max_h > 0 && h > max_h)
+        h = max_h;
+    im = img_new(w, h);
+    if (!im) {
+        why = "out of memory";
+        goto done;
+    }
+    while (y < h) {
+        if (!(p = fhi_need(&in, 8)))
+            goto done;
+        size_t nc = get32(p), na = get32(p + 4);
+        if (nc > FHI_IN || na > FHI_IN || !(p = fhi_need(&in, 8 + nc + na)))
+            goto done;
+        in.at += 8 + nc + na;
+        const unsigned char *c = p + 8, *a = c + nc, *ce = a, *ae = a + na;
+        for (int i = 0; i < rows && y < h; i++, y++) {
+            uint32_t *d = (uint32_t *)(void *)im->px + (size_t)y * w;
+            if (!(c = fhi_colour(c, ce, d, w)))
+                goto done;
+            if (!na) {
+                for (int x = 0; x < w; x++)
+                    d[x] |= 0xFF000000u;
+            } else if (!(a = fhi_alpha(a, ae, d, w, &all))) {
+                goto done;
+            }
+        }
+    }
+    im->opaque = all == 255;
+    *out = im;
+    im = NULL;
+    why = NULL;
+    g_stat.fhi++;
+done:
+    if (why)
+        plat_log("fhi: %s (%dx%d, row %d): %s", why, w, h, y, path);
+    if (im)
+        img_free(im);
+    free(in.buf);
+    fclose(f);
+    return why ? -1 : 0;
+}
+
+static int png_load(img_t **out, FILE *f, const char *path, int max_h);
+
+static int load_any(img_t **out, const char *path, int max_h, int quiet)
+{
+    char fhi[512];
+    uint32_t t = plat_time_us();
+    size_t n = strlen(path);
+    FILE *f = NULL;
+    int rc;
+    if (n > 4 && n < sizeof(fhi) && strcmp(path + n - 4, ".png") == 0) {
+        memcpy(fhi, path, n - 4);
+        memcpy(fhi + n - 4, ".fhi", 5);
+        f = stat_open(fhi);
+    }
+    if (f) {
+        rc = fhi_load(out, f, fhi, max_h);
+    } else {
+        f = stat_open(path);
+        if (!f && !quiet)
+            plat_log("png: cannot read %s", path);
+        rc = f ? png_load(out, f, path, max_h) : IMG_MISSING;
+    }
+    if (rc == 0) {
+        g_stat.files++;
+        g_stat.px += (unsigned)((*out)->w * (*out)->h);
+    }
+    g_stat.all += plat_time_us() - t;
+    return rc;
+}
+
 int img_load_png(img_t **out, const char *path)
 {
-    return img_load_png_rows(out, path, 0);
+    return load_any(out, path, 0, 0);
 }
 
 int img_load_png_rows(img_t **out, const char *path, int max_h)
+{
+    return load_any(out, path, max_h, 0);
+}
+
+int img_load_if(img_t **out, const char *path)
+{
+    return load_any(out, path, 0, 1);
+}
+
+static int png_load(img_t **out, FILE *f, const char *path, int max_h)
 {
     int rc = -1;
     unsigned w = 0, h = 0, y = 0, alpha = 255;
@@ -175,11 +407,6 @@ int img_load_png_rows(img_t **out, const char *path, int max_h)
     png_fmt fmt;
     z_stream zs;
 
-    FILE *f = fopen(path, "rb");
-    if (!f) {
-        plat_log("png: cannot read %s", path);
-        return -1;
-    }
     setvbuf(f, NULL, _IONBF, 0);   /* reads below are already block sized */
     memset(&fmt, 0, sizeof(fmt));
     memset(fmt.trns, 255, sizeof(fmt.trns));
@@ -258,7 +485,7 @@ int img_load_png_rows(img_t **out, const char *path, int max_h)
             }
             while (len > 0 && !zend) {
                 unsigned n = len > PNG_IN ? PNG_IN : len;
-                if (fread(in, 1, n, f) != n)
+                if (stat_read(in, n, f) != n)
                     goto done;
                 len -= n;
                 zs.next_in = in;

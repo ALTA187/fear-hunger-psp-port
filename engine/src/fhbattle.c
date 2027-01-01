@@ -1658,6 +1658,7 @@ int battle_start(struct game *g, int troop_id)
     g->fps_frames = 0;
     plat_log("battle: start troop %d (%d enemies, %d pages), party %d", troop_id,
              B.enemy_n, B.troop->npages, party_n);
+    img_stat_log("battle start");
     return 0;
 }
 

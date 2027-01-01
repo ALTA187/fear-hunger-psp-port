@@ -1818,6 +1818,7 @@ int game_change_map(game *g, int map_id, int x, int y, int dir)
              (unsigned)(lt[1] - lt[0]), (unsigned)(lt[2] - lt[1]),
              (unsigned)(lt[3] - lt[2]), (unsigned)(lt[4] - lt[3]),
              (unsigned)(lt[5] - lt[4]));
+    img_stat_log("map");
     g->fps_last = plat_wall_ms();
     g->fps_frames = 0;
     for (int i = 0; i < 8; i++)
@@ -5100,6 +5101,7 @@ int game_save(game *g)
     }
     plat_log("save: map %d (%d,%d) gold %d party %d", g->map_id,
              g->px / MV_TILE, g->py / MV_TILE, g->gold, party_n);
+    plat_log_flush();
     return 0;
 }
 

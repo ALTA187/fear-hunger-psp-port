@@ -401,6 +401,26 @@ def check_key(game):
             raise ValueError("the encryptionKey does not open " + files[0])
 
 
+def save(im, path):
+    """path.fhi: a picture that the PSP loads quickly (engine/src/image.c).
+    "FHI1", u16 width, height, rows per block, 0, then the blocks: u32 colour
+    bytes, u32 alpha bytes (0 = opaque), TGA packets of both"""
+    w, h = im.size
+    rows = max(1, 16384 // w)
+    rgb, alpha = im.convert("RGB"), im.getchannel("A")
+    b = bytearray(b"FHI1" + struct.pack("<4H", w, h, rows, 0))
+    for y in range(0, h, rows):
+        box = (0, y, w, min(h, y + rows))
+        a = alpha.crop(box)
+        c = rgb.crop(box).tobytes("tga_rle", "RGB", 1)
+        a = b"" if a.getextrema() == (255, 255) else a.tobytes("tga_rle", "L", 1)
+        b += struct.pack("<2I", len(c), len(a)) + c + a
+    with open(path + ".fhi", "wb") as f:
+        f.write(b)
+    if os.path.exists(path + ".png"):           # from an older converter
+        os.remove(path + ".png")
+
+
 def image_job(job):
     kind, src, out = job
     base = base_name(src)
@@ -410,10 +430,10 @@ def image_job(job):
         return "skip %s: %s" % (src, e)
     d = os.path.join(out, "img", kind)
     if kind == "tilesets":
-        shrink(im, im.width * 2 // 3, im.height * 2 // 3).save(os.path.join(d, base + ".png"))
+        save(shrink(im, im.width * 2 // 3, im.height * 2 // 3), os.path.join(d, base))
     elif kind == "characters":
         if "$" in base[:len(base) - len(base.lstrip("!$"))]:
-            grid(im, 3, 4, 2 / 3).save(os.path.join(d, base + ".png"))
+            save(grid(im, 3, 4, 2 / 3), os.path.join(d, base))
         else:
             im = grid(im, 12, 8, 2 / 3)
             w, h = im.width // 4, im.height // 2
@@ -421,29 +441,29 @@ def image_job(job):
                 x, y = i % 4 * w, i // 4 * h
                 cell = im.crop((x, y, x + w, y + h))
                 if cell.getchannel("A").getbbox():
-                    cell.save(os.path.join(out, "img", "chars", "%s_%d.png" % (base, i)))
+                    save(cell, os.path.join(out, "img", "chars", "%s_%d" % (base, i)))
     elif kind == "faces":
         w, h = im.width // 4, im.height // 2
         for i in range(8):
             x, y = i % 4 * w, i // 4 * h
             cell = im.crop((x, y, x + w, y + h))
             if cell.getchannel("A").getbbox():
-                shrink(cell, 54, 54).save(os.path.join(out, "img", "faces_fit", "%s_%d.png" % (base, i)))
+                save(shrink(cell, 54, 54), os.path.join(out, "img", "faces_fit", "%s_%d" % (base, i)))
     elif kind == "sv_actors":
-        grid(im, 9, 6, PIC).save(os.path.join(d, base + ".png"))
+        save(grid(im, 9, 6, PIC), os.path.join(d, base))
     elif kind in ("titles1", "titles2", "battlebacks1", "battlebacks2"):
-        shrink(im, 480, 272).save(os.path.join(d, base + ".png"))
+        save(shrink(im, 480, 272), os.path.join(d, base))
     elif kind == "parallaxes":
-        shrink(im, im.width * 2 // 3, im.height * 2 // 3).save(os.path.join(d, base + ".png"))
+        save(shrink(im, im.width * 2 // 3, im.height * 2 // 3), os.path.join(d, base))
     elif kind == "system":
         if base == "Balloon":
             im = shrink(im, im.width * 2 // 3, im.height * 2 // 3)
             for r in range(min(15, im.height // 32)):
-                im.crop((0, r * 32, 256, r * 32 + 32)).save(os.path.join(d, "balloon_%d.png" % (r + 1)))
+                save(im.crop((0, r * 32, 256, r * 32 + 32)), os.path.join(d, "balloon_%d" % (r + 1)))
         else:
-            im.save(os.path.join(d, base + ".png"))
+            save(im, os.path.join(d, base))
     else:                                       # pictures, enemies
-        shrink(im, round(im.width * PIC), round(im.height * PIC)).save(os.path.join(d, base + ".png"))
+        save(shrink(im, round(im.width * PIC), round(im.height * PIC)), os.path.join(d, base))
     return ""
 
 
@@ -456,7 +476,7 @@ def skin_image(game, out):
     o.paste(shrink(frame, 42, 42), (0, 0))
     o.paste(shrink(im.crop((96, 96, 144, 144)), 21, 21), (42, 0))
     os.makedirs(os.path.join(out, "img", "system"), exist_ok=True)
-    o.save(os.path.join(out, "img", "system", "skin.png"))
+    save(o, os.path.join(out, "img", "system", "skin"))
 
 
 def fog_image(game, out):
@@ -586,8 +606,7 @@ def anim_job(job):
         x, y = c % 5 * 192, c // 5 * 192
         if y + 192 > im.height + 191:
             continue
-        shrink(im.crop((x, y, x + 192, y + 192)), 96, 96).save(
-            os.path.join(out, "img", "anim_cells", "%s_%d.png" % (base, c)))
+        save(shrink(im.crop((x, y, x + 192, y + 192)), 96, 96), os.path.join(out, "img", "anim_cells", "%s_%d" % (base, c)))
     return ""
 
 

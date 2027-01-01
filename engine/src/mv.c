@@ -1056,12 +1056,11 @@ static const img_t *char_sheet(const char *game_dir, const char *name,
         else
             snprintf(path, sizeof(path), "%s/img/characters/%s.png", game_dir,
                      name);
-        FILE *f = fopen(path, "rb");
-        if (!f)
+        int rc = img_load_if(&im, path);
+        if (rc == IMG_MISSING)
             continue;
-        fclose(f);
         found = 1;
-        if (img_load_png(&im, path) < 0)
+        if (rc < 0)
             im = NULL;
         if (im && pass == 1 && !big) {
             int w = im->w / 4, h = im->h / 2;

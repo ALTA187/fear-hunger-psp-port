@@ -21,8 +21,14 @@
 #define LOG_PATH "log.txt"
 #define FB_WIDTH 512
 
-static FILE *g_log;
-static SceUID g_log_sema = -1;
+/* Log lines wait in g_log_buf; log_thread writes them once a second, so that
+ * the game does not wait for the card.  A crash, a save and the end of the
+ * program write them at once. */
+#define LOG_BUF 8192
+static int g_log = -1;
+static char g_log_buf[2][LOG_BUF];
+static volatile int g_log_n, g_log_side;
+static SceUID g_log_sema = -1, g_log_io = -1;
 static int g_fb_offset;
 static uint16_t *g_fb;
 static int g_log_lines;
@@ -66,6 +72,14 @@ static void crash_line(const char *fmt, ...)
     pspDebugScreenPrintf("%s", b);
 }
 
+/* The crashed thread may hold a semaphore: wait for none. */
+static void crash_log(void)
+{
+    if (g_log >= 0 && g_log_n > 0)
+        sceIoWrite(g_log, g_log_buf[g_log_side], (SceSize)g_log_n);
+    g_log_n = 0;
+}
+
 /* Runs on the crashed thread; offsets match work/fearhunger.elf. */
 static void crash_report(unsigned *r)
 {
@@ -75,6 +89,7 @@ static void crash_report(unsigned *r)
     ti.size = sizeof(ti);
     sceKernelReferThreadStatus(sceKernelGetThreadId(), &ti);
     unsigned st = (unsigned)(uintptr_t)ti.stack;
+    crash_log();
     g_crash_fd = sceIoOpen("crash.txt", PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
     pspDebugScreenInit();
     crash_line("CRASH thread %s cause %u (%08x)\n", ti.name, r[36] >> 2 & 31, r[36]);
@@ -104,6 +119,7 @@ static void crash_report(unsigned *r)
 static int home_cb(int a, int b, void *c)
 {
     (void)a; (void)b; (void)c;
+    plat_log_flush();
     sceKernelExitGame();
     return 0;
 }
@@ -130,6 +146,40 @@ static void crash_init(void)
     plat_log("crash recorder: %s load %08x start %08x", path, (unsigned)id, (unsigned)rc);
 }
 
+static void log_write(int sync)
+{
+    SceUInt wait = 2000000;
+    if (g_log < 0 || sceKernelWaitSema(g_log_io, 1, &wait) < 0)
+        return;
+    sceKernelWaitSema(g_log_sema, 1, NULL);
+    int side = g_log_side, n = g_log_n;
+    g_log_side = !side;
+    g_log_n = 0;
+    sceKernelSignalSema(g_log_sema, 1);
+    if (n > 0)
+        sceIoWrite(g_log, g_log_buf[side], (SceSize)n);
+    if (sync)
+        sceIoSync("ms0:", 0);
+    sceKernelSignalSema(g_log_io, 1);
+}
+
+void plat_log_flush(void)
+{
+    log_write(1);
+}
+
+static int log_thread(SceSize args, void *argp)
+{
+    (void)args; (void)argp;
+    for (int s = 0;; s++) {
+        sceKernelDelayThread(1000000);
+        /* While starting up every line must reach the card even if we crash. */
+        if (g_log_n > 0)
+            log_write(s < 60);
+    }
+    return 0;
+}
+
 void plat_init(void)
 {
     plat_fpu_quiet();
@@ -150,7 +200,12 @@ void plat_init(void)
     /* Audio threads log BGM/SE/BGS switches; newlib stdio is not reentrant, so
      * serialize every log write (FILE* + debug screen) behind one semaphore. */
     g_log_sema = sceKernelCreateSema("mvpsp_log", 0, 1, 1, NULL);
-    g_log = fopen(LOG_PATH, "wb");
+    g_log_io = sceKernelCreateSema("mvpsp_logio", 0, 1, 1, NULL);
+    g_log = sceIoOpen(LOG_PATH, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
+    int th = sceKernelCreateThread("fh_log", log_thread, 0x19, 0x1000,
+                                   THREAD_ATTR_USER, NULL);
+    if (th >= 0)
+        sceKernelStartThread(th, 0, NULL);
     g_log_lines = 0;
     plat_log("plat: init ok, cwd log %s", LOG_PATH);
     plat_log("mem: free %d KB, max block %d KB",
@@ -173,16 +228,16 @@ void plat_log(const char *fmt, ...)
 
     if (g_log_sema >= 0)
         sceKernelWaitSema(g_log_sema, 1, NULL);
-    if (g_log) {
-        fputs(buf, g_log);
-        fputc('\n', g_log);
-        fflush(g_log);
-        /* While starting up every line must reach the card even if we crash. */
-        static uint32_t first;
-        if (!first)
-            first = plat_time_ms();
-        if (plat_time_ms() - first < 60000)
-            sceIoSync("ms0:", 0);
+    int n = (int)strlen(buf);
+    while (g_log >= 0 && g_log_n + n + 1 > LOG_BUF) {   /* many lines at once */
+        sceKernelSignalSema(g_log_sema, 1);
+        log_write(0);
+        sceKernelWaitSema(g_log_sema, 1, NULL);
+    }
+    if (g_log >= 0) {
+        memcpy(g_log_buf[g_log_side] + g_log_n, buf, (size_t)n);
+        g_log_buf[g_log_side][g_log_n + n] = '\n';
+        g_log_n += n + 1;
     }
     if (g_log_lines < 22)
         screen_line(buf);
@@ -192,10 +247,7 @@ void plat_log(const char *fmt, ...)
 
 void plat_exit(void)
 {
-    if (g_log) {
-        fclose(g_log);
-        g_log = NULL;
-    }
+    plat_log_flush();
     sceKernelExitGame();
     sceKernelExitDeleteThread(0);
 }

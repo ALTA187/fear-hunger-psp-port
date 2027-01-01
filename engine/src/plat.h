@@ -24,6 +24,7 @@ enum {
 void plat_init(void);
 void plat_fpu_quiet(void);      /* every thread: bad float maths must not trap */
 void plat_log(const char *fmt, ...);
+void plat_log_flush(void);       /* writes the waiting lines to the card now */
 void plat_exit(void);
 
 /* Whole file into memory. Returns 0 on success. */
