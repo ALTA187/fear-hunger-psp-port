@@ -49,6 +49,7 @@ static unsigned char g_scene_px[VIEW_W * VIEW_H * 4]
  * over the characters. */
 #define TILE_CACHE_W (VIEW_W + 64)
 #define TILE_CACHE_H (VIEW_H + 64)
+static unsigned g_tile_rev;             /* counts changes of the tile cache */
 static unsigned char g_tile_px[TILE_CACHE_W * TILE_CACHE_H * 4]
     __attribute__((aligned(64)));
 static img_t g_tile_img = {TILE_CACHE_W, TILE_CACHE_H, 0, g_tile_px};
@@ -168,6 +169,7 @@ static void cache_redraw_anim(game *g, int camx0, int camy0, int phase)
                 continue;
             int dx = tx * MV_TILE - camx0;
             int dy = ty * MV_TILE - camy0;
+            g_tile_rev++;
             cache_clear_rect(dx, dy, MV_TILE, MV_TILE);
             mv_render_cell_lower(&g_tile_img, &g->map, &g->ts, tx, ty, dx, dy,
                                  phase);
@@ -2014,9 +2016,12 @@ static const char *NAME_ROWS[3] = {
     "6789 -_.,!?<>()&",
 };
 
+static void msg_img_changed(void);
+
 static void build_name_screen(game *g)
 {
     img_t *m = g->msg_img;
+    msg_img_changed();
     int prev_size = text_set_size(MSG_FONT);
     int lh = text_line_height();
     window_clear(m);
@@ -2134,6 +2139,7 @@ static void name_draw(game *g)
 static void build_number_screen(game *g)
 {
     img_t *m = g->msg_img;
+    msg_img_changed();
     int prev_size = text_set_size(MSG_FONT);
     int lh = text_line_height();
     window_clear(m);
@@ -3241,10 +3247,13 @@ static void wrap_message(game *g)
 }
 
 static int msg_serial;      /* counts message pages */
+static unsigned msg_rev;    /* and every change of msg_img */
+static void msg_img_changed(void) { msg_rev++; }
 
 static void build_message(game *g)
 {
     msg_serial++;
+    msg_rev++;
     img_t *m = g->msg_img;
     int prev = text_set_size(MSG_FONT);
     const img_t *face = message_face(g);
@@ -3322,6 +3331,7 @@ static void message_letter(game *g)
     while (((unsigned char)*p & 0xC0) == 0x80 && n < 7);
     letter[n] = 0;
     int prev = text_set_size(g->msg_size);
+    msg_rev++;
     g->msg_x += text_draw_line(g->msg_img, g->msg_x, 20 + g->msg_line * 16,
                                letter, g->msg_color);
     text_set_size(prev);
@@ -3444,6 +3454,99 @@ static plat_pic pics[PLAT_PICS];
 static int pics_n, pics_bars;
 static struct { int x0, y0, x1, y1; } tone_rect[12];
 
+/* --- what pictures hide -----------------------------------------------------
+ * The story pictures stand still for seconds and hide most of the screen.  While
+ * screen_pictures_key() stays the same, their rows that show nothing of the scene
+ * are kept: cover_y is the first of them, and all rows below are like it. */
+#define COVER_BAND 34                   /* rows looked at per frame */
+int keep_check;
+static uint32_t *keep_px;
+static unsigned cover_key, cover_serial;
+static int cover_y, cover_at, cover_done;
+static int cover_on = VIEW_H;           /* first kept row of this frame */
+static int cover_left = VIEW_H;         /* the same of the last presented one */
+
+uint32_t *game_keep_page(void)
+{
+    static int tried;
+    if (gpu_off)
+        return NULL;
+    if (!tried) {
+        tried = 1;
+        keep_px = memalign(64, VIEW_W * (VIEW_H + KEEP_MORE) * 4);
+        if (!keep_px)
+            plat_log("keep: no memory");
+    }
+    cover_key = 0;
+    cover_done = 0;
+    return keep_px;
+}
+
+static unsigned cover_want(int black)
+{
+    unsigned k = screen_pictures_key();
+    return !k ? 0 : black ? (k ^ 0x9E3779B9u) | 1 : k;
+}
+
+static int cover_ready(int black)
+{
+    return cover_done && cover_y < VIEW_H && cover_key == cover_want(black);
+}
+
+/* The pictures of rows y0..y1 over one colour; px: where row 0 would be. */
+static void cover_draw(uint32_t *px, int y0, int y1, uint32_t back)
+{
+    img_t m = {VIEW_W, VIEW_H, 0, (unsigned char *)px};
+    for (int i = y0 * VIEW_W; i < y1 * VIEW_W; i++)
+        px[i] = back;
+    screen_draw_pictures_in(&m, 0, y0, VIEW_W, y1);
+}
+
+/* Once per frame with large pictures.  A row that comes out the same over black
+ * and over white hides the scene; a black scene needs no second look. */
+static void cover_step(int black)
+{
+    unsigned key = cover_want(black);
+    if (!key || key != cover_key) {
+        if (game_keep_page()) {
+            cover_key = key;
+            cover_y = cover_at = VIEW_H;
+            cover_serial++;
+        }
+        return;
+    }
+    if (cover_done) {
+        static int at;
+        static unsigned seen, bad;
+        if (!keep_check || cover_y >= VIEW_H)
+            return;
+        at = at + 1 < VIEW_H ? at + 1 : 0;      /* test: one row per frame */
+        at = at < cover_y ? cover_y : at;
+        uint32_t *row = keep_px + VIEW_W * VIEW_H;
+        cover_draw(row - at * VIEW_W, at, at + 1, black ? 0xFF000000u : 0xFF55AA33u);
+        for (int x = 0; x < VIEW_W; x++)
+            bad += ((row[x] ^ keep_px[at * VIEW_W + x]) & 0xFFFFFF) != 0;
+        if (++seen % 300 == 0 || (bad && seen % 60 == 0))
+            plat_log("keepcheck cover: from row %d, %u rows, %u pixels wrong", cover_y, seen, bad);
+        return;
+    }
+    int y1 = cover_at, y0 = y1 > COVER_BAND ? y1 - COVER_BAND : 0, y = y1;
+    uint32_t *two = keep_px + VIEW_W * VIEW_H - y0 * VIEW_W;
+    cover_draw(keep_px, y0, y1, 0xFF000000u);
+    if (!black)
+        cover_draw(two, y0, y1, 0xFFFFFFFFu);
+    for (; y > y0; y--) {
+        int x = black ? VIEW_W : 0;
+        const uint32_t *a = keep_px + (y - 1) * VIEW_W, *b = two + (y - 1) * VIEW_W;
+        while (x < VIEW_W && !((a[x] ^ b[x]) & 0xFFFFFF))
+            x++;
+        if (x < VIEW_W)
+            break;
+    }
+    cover_y = cover_at = y;
+    cover_done = y > y0 || y == 0;
+}
+
 /* Call before drawing a window: tones the scene behind it, or only leaves it to
  * the window when that is opaque. */
 static void light_rect(game *g, int x0, int y0, int x1, int y1);
@@ -3468,6 +3571,22 @@ static int free_span(int y, int *x, int x1, int n)
     }
     return 0;
 }
+
+/* Kept rows into the view, without rectangles 0..n-1. */
+static void cover_rect(game *g, int x0, int y0, int x1, int y1, int n)
+{
+    for (int y = y0; y < y1; y++)
+        for (int x = x0, end; (end = free_span(y, &x, x1, n)) != 0; x = end)
+            memcpy(g->view->px + ((size_t)y * VIEW_W + x) * 4, keep_px + y * VIEW_W + x,
+                   (size_t)(end - x) * 4);
+}
+
+/* The message window: the GE's copy of msg_img, or msg_by_cpu()'s last result. */
+static unsigned char msg_keep[VIEW_W * MSG_WIN_H * 4] __attribute__((aligned(64)));
+static enum { MSG_NOTHING, MSG_BLENDED, MSG_WINDOW } msg_keep_is;
+static int msg_late;                    /* present() has the GE draw it */
+static int msg_left;                    /* only the GE's page has it */
+static void msg_by_cpu(game *g);
 
 /* Adds the three colour bytes of a and b, each up to 255. */
 static inline uint32_t add_sat(uint32_t a, uint32_t b)
@@ -3533,7 +3652,12 @@ static void tone_one(game *g, int i)
 
 static void toned_rect(game *g, int x, int y, int w, int h, int opaque)
 {
-    if ((!tone_todo && !light_todo && !fog_todo && !pics_todo) || tone_rects >= 12)
+    if (msg_late && y < g->msg_y + MSG_WIN_H && y + h > g->msg_y) {
+        msg_late = 0;                   /* this lies over it */
+        msg_by_cpu(g);
+    }
+    if ((!tone_todo && !light_todo && !fog_todo && !pics_todo && cover_on >= VIEW_H) ||
+        tone_rects >= 12)
         return;
     if (x < 0) { w += x; x = 0; }
     if (y < 0) { h += y; y = 0; }
@@ -3541,23 +3665,33 @@ static void toned_rect(game *g, int x, int y, int w, int h, int opaque)
     if (y + h > g->height) h = g->height - y;
     if (w <= 0 || h <= 0)
         return;
-    if (!opaque)
+    int kept = cover_on <= y;
+    if (!opaque && !kept)
         light_rect(g, x, y, x + w, y + h);
     int i = tone_rects++;
     tone_rect[i].x0 = x;
     tone_rect[i].y0 = y;
     tone_rect[i].x1 = x + w;
     tone_rect[i].y1 = y + h;
+    if (!opaque && kept) {
+        cover_rect(g, x, y, x + w, y + h, i);
+        return;
+    }
     if (!opaque && tone_todo)
         tone_one(g, i);
     if (!opaque && pics_todo)
         pics_rect(g, x, y, x + w, y + h, i);
 }
 
+void game_kept_rect(game *g, int x0, int y0, int x1, int y1)
+{
+    toned_rect(g, x0, y0, x1 - x0, y1 - y0, 1);
+}
+
 /* Something is about to be drawn on the lit scene, before its tone. */
 void game_lit_rect(game *g, int x0, int y0, int x1, int y1)
 {
-    if (light_todo || fog_todo || tone_todo)
+    if (light_todo || fog_todo || tone_todo || cover_on < VIEW_H)
         toned_rect(g, x0, y0, x1 - x0, y1 - y0, 0);
 }
 
@@ -3639,6 +3773,8 @@ static void draw_pictures(game *g)
  * starts inside its screen, in original pixels. */
 
 static img_t *g_par;
+static uint32_t *par_px;                    /* tiles over the parallax, kept */
+static int par_kept;                        /* 0 no, 1 drawn once, 2 in par_px */
 static char g_par_name[MV_NAME_MAX];
 static unsigned char *g_fog_px;             /* 256x256 grey, 2 px per texel */
 
@@ -3659,6 +3795,9 @@ static void parallax_prepare(game *g)
         char path[512];
         img_free(g_par);
         g_par = NULL;
+        par_kept = 0;
+        free(par_px);
+        par_px = NULL;
         snprintf(g_par_name, sizeof(g_par_name), "%s", g->map.parallax);
         if (g_par_name[0]) {
             snprintf(path, sizeof(path), "%s/img/parallaxes/%s.png", g->game_dir,
@@ -3708,6 +3847,41 @@ static void parallax_blit(game *g, int ox, int oy)
                 d[x] = s;
             }
     }
+}
+
+/* The same, kept while nothing moves; 1: the GE is copying it. */
+static int parallax_draw(game *g, int ox, int oy)
+{
+    static int last[4];
+    static unsigned rev;
+    int dx, dy, now[4] = {g->camx, g->camy, 0, 0};
+    orig_view(g, &dx, &dy, &now[2], &now[3]);
+    if (gpu_off || rev != g_tile_rev || memcmp(last, now, sizeof(now)) != 0)
+        par_kept = 0;
+    memcpy(last, now, sizeof(now));
+    rev = g_tile_rev;
+    if (par_kept == 2 && keep_check) {
+        static unsigned seen, bad;
+        parallax_blit(g, ox, oy);
+        bad += memcmp(par_px, g->view->px, VIEW_W * VIEW_H * 4) != 0;
+        if (++seen % 300 == 0 || (bad && seen % 60 == 0))
+            plat_log("keepcheck parallax: %u frames, %u wrong", seen, bad);
+        return 0;
+    }
+    if (par_kept == 2) {
+        plat_gpu_copy(g->view->px, VIEW_W, VIEW_H, par_px, VIEW_W, 0, 0);
+        return 1;
+    }
+    parallax_blit(g, ox, oy);
+    if (par_kept == 1 && !par_px)
+        par_px = memalign(64, VIEW_W * VIEW_H * 4);
+    if (par_kept == 1 && par_px) {
+        memcpy(par_px, g->view->px, VIEW_W * VIEW_H * 4);
+        par_kept = 2;
+    } else {
+        par_kept = !gpu_off;
+    }
+    return 0;
 }
 
 /* VE_FogAndOverlay: the layers are added over the scene.  They are summed on
@@ -3864,6 +4038,11 @@ static void light_rect(game *g, int x0, int y0, int x1, int y1)
             x = end;
         }
     }
+}
+
+int game_scene_plain(game *g)
+{
+    return !fog_todo && !light_todo && gpu_light_ok(g);
 }
 
 static void compose_screen(game *g, int map)
@@ -4045,6 +4224,16 @@ static void present(game *g)
         s.bars = pics_todo ? pics_bars : 0;
         pics_in_view = !pics_todo;
         pics_todo = 0;
+        s.cover = cover_on < VIEW_H ? keep_px : NULL;
+        s.cover_y = cover_left = cover_on;
+        cover_on = VIEW_H;
+        static plat_pic window = {msg_keep, VIEW_W, MSG_WIN_H, VIEW_W, 0, 0, VIEW_W, 0,
+                                  0, 0, 1, 1, 255};
+        window.y0 = (short)g->msg_y;
+        window.y1 = (short)(g->msg_y + MSG_WIN_H);
+        s.window = msg_late ? &window : NULL;
+        msg_left = msg_late;
+        msg_late = 0;
         s.rects = tone_rects;
         for (int i = 0; i < tone_rects; i++) {
             s.rect[i].x0 = (short)tone_rect[i].x0;
@@ -4058,7 +4247,14 @@ static void present(game *g)
         plat_gpu_present(&s);
         return;
     }
-    if (pics_todo)                      /* not on this path's terms */
+    if (msg_late) {                     /* not on this path's terms */
+        msg_late = 0;
+        msg_by_cpu(g);
+    }
+    if (cover_on <= 0)
+        cover_rect(g, 0, 0, g->width, g->height, tone_rects);
+    cover_on = VIEW_H;
+    if (pics_todo)
         toned_rect(g, 0, 0, g->width, g->height, 0);
     pics_todo = 0;
     light_rect(g, 0, 0, g->width, g->height);
@@ -4291,6 +4487,50 @@ static void ground_time(int ge, unsigned us)
         plat_log("ground copy: cpu %u us, ge %u us", ground_us[0] / 30, ground_us[1] / 30);
 }
 
+/* The message window into the view. */
+static void msg_by_cpu(game *g)
+{
+    /* The blended window is reused for four frames: what moves behind it
+     * is hardly visible, and the blend is the dearest part at night. */
+    static int keep_serial = -1, keep_x, keep_y, keep_frame;
+    img_t *v = g->view;
+    int box_y = g->msg_y, plain = g->fade_alpha > 0 || !tone_todo;
+    unsigned char *box = v->px + (size_t)box_y * v->w * 4;
+    if (!plain && msg_keep_is == MSG_BLENDED && keep_serial == msg_serial &&
+        keep_x == g->camx && keep_y == g->camy &&
+        (unsigned)(g->frame - keep_frame) < (g->msg_done ? 4u : 2u)) {
+        toned_rect(g, 0, box_y, g->width, MSG_WIN_H, 1);
+        memcpy(box, msg_keep, sizeof(msg_keep));
+        return;
+    }
+    toned_rect(g, 0, box_y, g->width, MSG_WIN_H, 0);
+    blit_window(g, v, g->msg_img, g->width, MSG_WIN_H, 0, box_y);
+    memcpy(msg_keep, box, sizeof(msg_keep));
+    msg_keep_is = plain ? MSG_NOTHING : MSG_BLENDED;
+    keep_serial = msg_serial;
+    keep_x = g->camx;
+    keep_y = g->camy;
+    keep_frame = g->frame;
+}
+
+/* Or the GE lays it over its frame, which costs the CPU nothing; 0: it cannot. */
+static int msg_by_ge(game *g)
+{
+    static unsigned rev;
+    int y = g->msg_y;
+    if (!gpu_light_ok(g) || g->msg_img->w != VIEW_W || y < 0 || y + MSG_WIN_H > VIEW_H)
+        return 0;
+    for (int i = 0; i < tone_rects; i++)        /* those are drawn later */
+        if (tone_rect[i].y0 < y + MSG_WIN_H && tone_rect[i].y1 > y)
+            return 0;
+    if (msg_keep_is != MSG_WINDOW || rev != msg_rev)    /* letters come while it draws */
+        memcpy(msg_keep, g->msg_img->px, sizeof(msg_keep));
+    msg_keep_is = MSG_WINDOW;
+    rev = msg_rev;
+    msg_late = 1;
+    return 1;
+}
+
 void game_draw(game *g)
 {
     img_t *v = g->view;
@@ -4300,6 +4540,8 @@ void game_draw(game *g)
     perf_t = plat_time_us();
     light_todo = fog_todo = tone_todo = tone_rects = pics_todo = 0;
     light_in_view = pics_in_view = 1;
+    cover_on = cover_left = VIEW_H;
+    msg_late = msg_left = 0;
     mv_cache_tick();
     if (g->title_active) {
         title_draw(g);
@@ -4366,7 +4608,15 @@ void game_draw(game *g)
     /* Fully black screen tone (e.g. the intro): everything below the window
      * layer is invisible, so skip rendering the map and go straight to the
      * windows. This keeps the intro responsive on real hardware. */
-    if (screen_tone_is_black()) {
+    int black = screen_tone_is_black();
+    if (gpu_light_ok(g) && cover_ready(black) && cover_y == 0) {
+        cover_on = 0;                   /* pictures hide all of it */
+        cover_step(black);
+        pictures_late = tone_done = 0;
+        g->composed = 1;
+        goto draw_windows;
+    }
+    if (black) {
         img_fill(v, 0, 0, g->width, g->height, 0x000000FF);
         draw_pictures(g);
         compose_screen(g, 1);
@@ -4388,6 +4638,7 @@ void game_draw(game *g)
         tile_clear(&g_tile_img, 0, 0, TILE_CACHE_W, TILE_CACHE_H);
         mv_render_view_lower(&g_tile_img, &g->map, &g->ts, camx0, camy0,
                              phase);
+        g_tile_rev++;
         g_tile_valid = 1;
         g_tile_map = g->map_id;
         g_tile_camx = camx0;
@@ -4396,6 +4647,7 @@ void game_draw(game *g)
     } else {
         int cdx = camx0 - g_tile_camx;
         int cdy = camy0 - g_tile_camy;
+        g_tile_rev += cdx || cdy;
         if (cdx == 0 && cdy == 0) {
             if (g_tile_phase != phase) {
                 cache_redraw_anim(g, camx0, camy0, phase);
@@ -4432,7 +4684,7 @@ void game_draw(game *g)
     int ge_copy = !g_par && !gpu_off && ground_by_ge();
     unsigned copy_t = plat_time_us(), copy_us;
     if (g_par)
-        parallax_blit(g, ox, oy);
+        ge_copy = parallax_draw(g, ox, oy);
     else if (ge_copy)
         plat_gpu_copy(v->px, v->w, v->h, g_tile_img.px, TILE_CACHE_W, ox, oy);
     for (int y = 0; y < v->h && !g_par && !ge_copy; y++)
@@ -4500,6 +4752,9 @@ draw_windows:
                 game_lit_rect(g, 0, 0, VIEW_W, VIEW_H);
                 screen_draw_pictures(v);
             }
+            cover_step(screen_tone_is_black());
+            if (pics_todo && cover_ready(screen_tone_is_black()))
+                cover_on = cover_y;
         }
     }
     if (g->name_alpha > 0 && g->mapname_img && !battle_active()) {
@@ -4513,26 +4768,8 @@ draw_windows:
     credits_draw(g);
     if (g->msg_active) {
         int box_y = g->msg_y;
-        /* The blended window is reused for four frames: what moves behind it
-         * is hardly visible, and the blend is the dearest part at night. */
-        static unsigned char keep[VIEW_W * MSG_WIN_H * 4]
-            __attribute__((aligned(64)));
-        static int keep_serial = -1, keep_x, keep_y, keep_frame;
-        unsigned char *box = v->px + (size_t)box_y * v->w * 4;
-        int plain = g->fade_alpha > 0 || !tone_todo;
-        if (!plain && keep_serial == msg_serial && keep_x == g->camx &&
-            keep_y == g->camy && (unsigned)(g->frame - keep_frame) < (g->msg_done ? 4u : 2u)) {
-            toned_rect(g, 0, box_y, g->width, MSG_WIN_H, 1);
-            memcpy(box, keep, sizeof(keep));
-        } else {
-            toned_rect(g, 0, box_y, g->width, MSG_WIN_H, 0);
-            blit_window(g, v, g->msg_img, g->width, MSG_WIN_H, 0, box_y);
-            memcpy(keep, box, sizeof(keep));
-            keep_serial = plain ? -1 : msg_serial;
-            keep_x = g->camx;
-            keep_y = g->camy;
-            keep_frame = g->frame;
-        }
+        if (!msg_by_ge(g))
+            msg_by_cpu(g);
         if (g->msg_name[0]) {           /* YEP_MessageCore name box */
             int prev = text_set_size(MSG_FONT);
             int nw = text_width(g->msg_name) + 20;
@@ -4693,6 +4930,12 @@ int game_dump_png(game *g, const char *path)
     if (!pics_in_view)
         pics_rect(g, 0, 0, g->width, g->height, tone_rects);
     pics_in_view = 1;
+    if (cover_left < VIEW_H)
+        cover_rect(g, 0, cover_left, g->width, g->height, tone_rects);
+    cover_left = VIEW_H;
+    if (msg_left)
+        blit_window(g, g->view, g->msg_img, g->width, MSG_WIN_H, 0, g->msg_y);
+    msg_left = 0;
     return img_save_png(g->view, path);
 }
 

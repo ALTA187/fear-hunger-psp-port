@@ -41,6 +41,8 @@ void screen_draw_pictures_in(img_t *dst, int x0, int y0, int x1, int y1);
 /* The same for the GE: fills out[] and returns how many, or -1 when it cannot
  * draw them (turned, toned, blended); bars: see plat_scene. */
 int screen_gpu_pictures(plat_pic *out, int max, int *bars);
+/* 0 without pictures; the same number while none of them changes. */
+unsigned screen_pictures_key(void);
 /* The box around the pictures of a dst_w x dst_h frame, when all of them are
  * ordinary small ones (a HUD, an icon); else 0. */
 int screen_small_pictures(int dst_w, int dst_h, int *x0, int *y0, int *x1, int *y1);

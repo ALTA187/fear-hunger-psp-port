@@ -422,6 +422,20 @@ int screen_has_pictures(void)
     return 0;
 }
 
+unsigned screen_pictures_key(void)
+{
+    unsigned h = 2166136261u;
+    if (!screen_has_pictures())
+        return 0;
+    for (int i = 0; i < MV_MAX_PICTURES; i++) {
+        const unsigned *w = (const unsigned *)(const void *)&P[i];
+        for (unsigned k = 0; P[i].used && k < sizeof(P[i]) / 4; k++)
+            h = (h ^ w[k]) * 16777619u;
+        h += (unsigned)P[i].used;
+    }
+    return h ? h : 1;
+}
+
 /* How much of the 4:3 picture area is hidden by p: 0 or its opacity. */
 static int picture_covers(const pic_t *p)
 {

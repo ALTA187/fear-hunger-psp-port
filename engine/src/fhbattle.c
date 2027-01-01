@@ -56,6 +56,7 @@ static const int32_t *state_row(int s)
 static double rnd01(void) { return (rand() & 0x7FFF) / 32768.0; }
 
 /* The comparison with the original game (statustest.inc) fixes these. */
+static unsigned art_serial;             /* a picture came or went: pointers say nothing */
 static int dmg_test, draw_fixed;
 static double draw_hit, draw_eva, draw_cri, draw_eff;
 static double draw(double fixed) { return draw_fixed ? fixed : rnd01(); }
@@ -871,6 +872,7 @@ static void enemy_record(struct game *g, enemy_t *e, int id)
         return;
     if (e->img)
         img_free(e->img);
+    art_serial++;
     e->img = NULL;
     snprintf(e->battler, sizeof(e->battler), "%s", R.strs + r[9]);
     if (e->battler[0]) {
@@ -1530,6 +1532,7 @@ void battle_abort(void)
     B.troop = NULL;
     if (B.bb1)
         img_free(B.bb1);
+    art_serial++;
     B.bb1 = NULL;
     B.active = 0;
     battle_bgm_on = 0;
@@ -1609,6 +1612,7 @@ static void load_backdrop(struct game *g)
         }
     }
     B.bb1 = bg;
+    art_serial++;
 }
 
 int battle_start(struct game *g, int troop_id)
@@ -1789,8 +1793,39 @@ static int targeted(int b)
            B.list[B.sel] == b;
 }
 
-static void draw_enemies(img_t *v)
+/* --- kept drawings ----------------------------------------------------------
+ * Backdrop and enemies, and the windows at the bottom, mostly look as in the
+ * frame before.  What they are made of goes into a number; while it stays the
+ * same, the pixels of game_keep_page() are used. */
+static struct {
+    unsigned scene, scene_kept, under, panel_kept;
+} K;
+
+static unsigned mix_bytes(unsigned h, const void *p, size_t n)
 {
+    const unsigned char *b = p;
+    while (n--)
+        h = (h ^ *b++) * 16777619u;
+    return h;
+}
+
+static unsigned mix_int(unsigned h, unsigned v)
+{
+    h = (h ^ v) * 16777619u;
+    return h ^ h >> 15;
+}
+
+static void keep_report(const char *what, unsigned *seen, unsigned *bad, int wrong)
+{
+    *bad += (unsigned)(wrong != 0);
+    if (++*seen % 60 == 0 || (*bad && *seen % 60 == 0))
+        plat_log("keepcheck %s: %u frames, %u wrong", what, *seen, *bad);
+}
+
+/* v NULL: only what would be drawn, as a number. */
+static unsigned draw_enemies(img_t *v)
+{
+    unsigned sum = mix_int(mix_int(2166136261u, art_serial), (unsigned)(uintptr_t)B.bb1);
     int order[MAX_ENEMIES], n = 0;
     for (int i = 0; i < B.enemy_n; i++) {       /* by y, later ones behind */
         int k = n++;
@@ -1813,9 +1848,13 @@ static void draw_enemies(img_t *v)
         }
         if (targeted(b))
             white = 40 + 60 * ((B.frame / 6) % 3);
-        blit_fx(v, e->img, 0, 0, e->img->w, e->img->h, SX(e->sx) - e->img->w / 2,
-                SY(e->sy) - e->img->h, white, alpha);
+        sum = mix_int(mix_int(sum, (unsigned)(uintptr_t)e->img), (unsigned)white);
+        sum = mix_int(mix_int(mix_int(sum, (unsigned)alpha), (unsigned)e->sx), (unsigned)e->sy);
+        if (v)
+            blit_fx(v, e->img, 0, 0, e->img->w, e->img->h, SX(e->sx) - e->img->w / 2,
+                    SY(e->sy) - e->img->h, white, alpha);
     }
+    return sum ? sum : 1;
 }
 
 static void actor_sheet(actor_t *a)
@@ -1824,6 +1863,7 @@ static void actor_sheet(actor_t *a)
         return;
     if (a->sv)
         img_free(a->sv);
+    art_serial++;
     a->sv = NULL;
     snprintf(a->sv_name, sizeof(a->sv_name), "%s", a->battler);
     if (!a->battler[0])
@@ -1860,6 +1900,9 @@ static void draw_party(img_t *v)
         if (a->sv_hold > 0 && m >= 4 && m <= 12 && a->sv_pattern > 2)
             step = 2;
         int w = a->sv->w / 9, h = a->sv->h / 6;
+        K.under = mix_int(mix_int(K.under, (unsigned)(uintptr_t)a->sv),
+                          (unsigned)(m * 64 + step * 8 + i * 4096));
+        K.under = mix_int(K.under, targeted(a->id) ? 1u + (unsigned)(B.frame / 6) % 3 : 0);
         blit_fx(v, a->sv, (m / 6 * 3 + step) * w, m % 6 * h, w, h,
                 ACTOR_X(i) - w / 2, ACTOR_FEET - h * 7 / 10,
                 targeted(a->id) ? 40 + 60 * ((B.frame / 6) % 3) : 0, 256);
@@ -1871,11 +1914,28 @@ void battle_draw(struct game *g)
 {
     img_t *v = g->view;
     BG = g;
-    if (B.bb1)
-        memcpy(v->px, B.bb1->px, (size_t)v->w * v->h * 4);
-    else
-        img_fill(v, 0, 0, v->w, v->h, 0x000000FF);
-    draw_enemies(v);
+    uint32_t *page = game_keep_page();
+    unsigned sum = draw_enemies(NULL);
+    int kept = page && sum == K.scene_kept;
+    if (kept && !keep_check) {
+        plat_gpu_copy(v->px, v->w, v->h, page, v->w, 0, 0);
+        plat_gpu_copy_wait();
+    } else {
+        if (B.bb1)
+            memcpy(v->px, B.bb1->px, (size_t)v->w * v->h * 4);
+        else
+            img_fill(v, 0, 0, v->w, v->h, 0x000000FF);
+        draw_enemies(v);
+    }
+    if (kept && keep_check) {
+        static unsigned seen, bad;
+        keep_report("scene", &seen, &bad, memcmp(v->px, page, (size_t)v->w * v->h * 4));
+    } else if (page && !kept && sum == K.scene) {
+        plat_gpu_copy(page, v->w, v->h, v->px, v->w, 0, 0);
+        plat_gpu_copy_wait();
+        K.scene_kept = sum;
+    }
+    K.scene = K.under = sum;
     draw_party(v);
     anim_draw(g);
 }
@@ -1976,6 +2036,37 @@ static void draw_popups(img_t *v)
     }
 }
 
+/* All that the windows at the bottom show; 0: do not keep them. */
+static unsigned panel_sum(struct game *g, int ex_shown)
+{
+    if (!game_scene_plain(g) || anim_active() || ex_shown)
+        return 0;
+    for (int i = 0; i < B.popup_n; i++)
+        if (B.popups[i].y + 8 > BUI_WIN_Y)
+            return 0;
+    unsigned h = mix_int(mix_int(K.under, screen_tone_key()), g_ui_base);
+    for (int i = 0; i < battle_members(); i++) {
+        const actor_t *a = &A[i];
+        h = mix_bytes(h, a->name, strlen(a->name) + 1);
+        h = mix_int(mix_int(mix_int(h, (unsigned)a->id), (unsigned)a->hp), (unsigned)a->mhp);
+        h = mix_int(mix_int(h, (unsigned)a->mp), (unsigned)a->mmp);
+        for (int s = 2; s < MAX_STATES; s++)
+            if (a->states[s])
+                h = mix_int(h, (unsigned)s);
+        h = mix_int(h, B.phase == P_INPUT && (B.cur == a->id || targeted(a->id)));
+    }
+    h = mix_int(h, g_icons != NULL);
+    h = mix_int(h, B.phase == P_INPUT);
+    if (B.phase == P_INPUT) {
+        h = mix_int(mix_int(h, (unsigned)B.mode), (unsigned)B.from);
+        h = mix_int(h, (unsigned)(B.mode <= M_CMD ? B.sel : B.from_sel));
+        h = mix_int(mix_int(h, (unsigned)B.cmd_sel), (unsigned)B.can_escape);
+        for (int i = 0; i < B.cmd_n && B.mode != M_PARTY; i++)
+            h = mix_bytes(h, B.cmd[i].name, strlen(B.cmd[i].name) + 1);
+    }
+    return h ? h : 1;
+}
+
 /* Windows and numbers, above the screen tone. */
 void battle_draw_ui(struct game *g)
 {
@@ -1984,6 +2075,7 @@ void battle_draw_ui(struct game *g)
     g_ui_base = (unsigned)g->window_color;
     draw_popups(v);
     text_set_size(10);
+    int ex_shown;
     {                                           /* Galv_ExAgiTurn's picture */
         static img_t *ex;
         static int alpha, tried;
@@ -1996,13 +2088,24 @@ void battle_draw_ui(struct game *g)
         }
         alpha += B.ex == 1 ? 25 : -25;
         alpha = alpha < 0 ? 0 : alpha > 255 ? 255 : alpha;
+        ex_shown = ex && alpha;
         if (ex && alpha)
             game_lit_rect(g, 9, 174, 11 + ex->w * 272 / 624, 176 + ex->h * 272 / 624);
         if (ex && alpha)
             img_blit_scaled_ex(v, ex, 0, 0, ex->w, ex->h, 9, 174, ex->w * 272 / 624,
                                ex->h * 272 / 624, alpha, 0, 0);
     }
-    if (!g->msg_active) {
+    uint32_t *more = game_keep_page();
+    unsigned sum = more && !g->msg_active ? panel_sum(g, ex_shown) : 0;
+    size_t size = (size_t)v->w * BUI_WIN_H * 4;
+    unsigned char *at = v->px + (size_t)v->w * BUI_WIN_Y * 4;
+    int kept = sum && sum == K.panel_kept;
+    if (more)
+        more += v->w * v->h;
+    if (kept && !keep_check) {
+        game_kept_rect(g, 0, BUI_WIN_Y, v->w, BUI_WIN_Y + BUI_WIN_H);
+        memcpy(at, more, size);
+    } else if (!g->msg_active) {
         game_lit_rect(g, 0, BUI_WIN_Y, v->w, BUI_WIN_Y + BUI_WIN_H);
         draw_status(v);
         ui_window(v, 0, BUI_WIN_Y, 90, BUI_WIN_H, g_ui_base);
@@ -2018,6 +2121,13 @@ void battle_draw_ui(struct game *g)
                                    party ? (i ? "Run!" : "Fight") : B.cmd[i].name,
                                    off ? 0x808080FF : 0xFFFFFFFF, 70);
             }
+        }
+        if (kept) {
+            static unsigned seen, bad;
+            keep_report("panel", &seen, &bad, memcmp(at, more, size));
+        } else if (sum) {
+            memcpy(more, at, size);
+            K.panel_kept = sum;
         }
     }
     if (B.phase == P_INPUT && (B.mode == M_SKILL || B.mode == M_ITEM))

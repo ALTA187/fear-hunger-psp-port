@@ -599,8 +599,13 @@ void plat_gpu_present(const plat_scene *s)
     sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGB);
     sceGuTexWrap(GU_CLAMP, GU_CLAMP);
     sceGuTexFlush();
+    int cy = s->cover ? s->cover_y : 272;
+    unsigned add = 0, sub = 0;
+    if (cy <= 0)
+        goto cover;
+    sceGuScissor(0, 0, 480, cy);
     gpu_scene_tex(s->px);
-    gpu_quad(0, 0, 480, 272, 1.0f, 0.0f, 32);
+    gpu_quad(0, 0, 480, cy, 1.0f, 0.0f, 32);
     /* Grid point i stands at the left edge of pixel 4i: the middle of texel i. */
     if (s->fog) {
         gpu_grid_tex(s->fog);
@@ -612,7 +617,6 @@ void plat_gpu_present(const plat_scene *s)
         sceGuBlendFunc(GU_ADD, GU_DST_COLOR, GU_FIX, 0, 0);
         gpu_quad(0, 0, 480, 272, 0.25f, 0.375f, 480);
     }
-    unsigned add = 0, sub = 0;
     for (int c = 0; c < 3; c++) {
         int t = s->tone[c];
         if (t > 0)
@@ -637,13 +641,21 @@ void plat_gpu_present(const plat_scene *s)
         gpu_picture(&s->pic[i]);
     if (s->bars)
         gpu_bars(s->bars);
-    g_gpu_pics = s->pics;
-    if (s->rects && (s->fog || s->light || add || sub || s->pics || s->bars)) {
+    sceGuScissor(0, 0, 480, 272);
+cover:
+    if (s->cover) {
+        gpu_scene_tex(s->cover);
+        gpu_quad(0, cy, 480, 272, 1.0f, 0.0f, 32);
+    }
+    g_gpu_pics = s->pics + (s->window != NULL);
+    if (s->rects && (s->fog || s->light || add || sub || s->pics || s->bars || s->cover)) {
         gpu_scene_tex(s->px);
         for (int i = 0; i < s->rects; i++)
             gpu_quad(s->rect[i].x0, s->rect[i].y0, s->rect[i].x1, s->rect[i].y1,
                      1.0f, 0.0f, 32);
     }
+    if (s->window)
+        gpu_picture(s->window);
     sceGuFinish();
     g_gpu_busy = 1;
 }

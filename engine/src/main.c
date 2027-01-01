@@ -243,6 +243,7 @@ int main(void)
         game_pretitle(&g);
     int demo = file_exists("demo.txt");
     gpu_off = file_exists("nogpu.txt");
+    keep_check = file_exists("keepcheck.txt");
     int menu_demo = 0;
     int fx_demo = 0;
     int color_demo = 0;

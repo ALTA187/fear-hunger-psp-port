@@ -202,6 +202,14 @@ void game_free(game *g);
 
 extern int gpu_off;
 void game_lit_rect(game *g, int x0, int y0, int x1, int y1);
+/* Window pixels kept from an earlier frame go there, as they are. */
+void game_kept_rect(game *g, int x0, int y0, int x1, int y1);
+/* 480x272 pixels, then KEEP_MORE rows, for what does not change between frames;
+ * the map's pictures and the battle take turns.  NULL: no memory, no GE. */
+#define KEEP_MORE 68
+uint32_t *game_keep_page(void);
+int game_scene_plain(game *g);          /* only a tone lies over the scene */
+extern int keep_check;                  /* test: compare with a new drawing */
 void game_perf_update(unsigned us);
 void game_gpu_compare(game *g, const char *name);
 int game_dump_png(game *g, const char *path);

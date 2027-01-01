@@ -76,6 +76,9 @@ typedef struct {
     int pics;
     const plat_pic *pic;
     int bars;                           /* 0..256: how black the sides become */
+    const void *cover;                  /* 480x272: these pixels and nothing else */
+    int cover_y;                        /* from this row on; or NULL */
+    const plat_pic *window;             /* last, over everything; or NULL */
     int rects;
     struct { short x0, y0, x1, y1; } rect[16];
 } plat_scene;
