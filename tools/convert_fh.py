@@ -655,6 +655,35 @@ def anims(game, out, pool):
     print("animations: %d, %d cells" % (len(data) - 1, sum(map(len, used.values()))))
 
 
+def pack(out):
+    """img/<folder>/*.fhi -> img/<folder>.pak (engine/src/image.c), so that
+    the PSP does not search the card for every picture"""
+    for d in sorted(glob.glob(os.path.join(glob.escape(out), "img", "*"))):
+        files = glob.glob(os.path.join(glob.escape(d), "*.fhi"))
+        if not files:
+            continue
+        files.sort(key=lambda f: base_name(f).encode("utf-8").lower())
+        names, rows, at = bytearray(), [], 0
+        for f in files:
+            size = os.path.getsize(f)
+            rows.append((len(names), at, size))
+            names += base_name(f).encode("utf-8") + b"\0"
+            at += size
+        start = 12 + 12 * len(rows) + len(names)
+        with open(d + ".tmp", "wb") as o:
+            o.write(b"FPK1" + struct.pack("<2I", len(rows), len(names)))
+            for name, at, size in rows:
+                o.write(struct.pack("<3I", name, start + at, size))
+            o.write(names)
+            for f in files:
+                with open(f, "rb") as i:
+                    o.write(i.read())
+        os.replace(d + ".tmp", d + ".pak")
+        for f in files:
+            os.remove(f)
+    print("packed")
+
+
 def main():
     if len(sys.argv) < 3:
         print(__doc__)
@@ -672,6 +701,7 @@ def main():
     with ProcessPoolExecutor(6, initializer=set_key, initargs=(KEY,)) as pool:
         for name in what or steps:
             steps[name](game, out, pool)
+    pack(out)
     return 0
 
 

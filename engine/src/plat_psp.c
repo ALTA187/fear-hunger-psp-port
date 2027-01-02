@@ -239,7 +239,8 @@ void plat_log(const char *fmt, ...)
         g_log_buf[g_log_side][g_log_n + n] = '\n';
         g_log_n += n + 1;
     }
-    if (g_log_lines < 22)
+    /* Only what stops the game: the screen stays clean otherwise. */
+    if (g_log_lines < 22 && strstr(buf, "FAILED"))
         screen_line(buf);
     if (g_log_sema >= 0)
         sceKernelSignalSema(g_log_sema, 1);

@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <math.h>
 
 #include <zlib.h>
@@ -203,6 +204,7 @@ typedef struct {
     FILE *f;
     unsigned char *buf;
     size_t at, end;
+    size_t left;                /* bytes of the picture not read yet */
 } fhi_in;
 
 static unsigned char *fhi_need(fhi_in *s, size_t n)
@@ -213,7 +215,12 @@ static unsigned char *fhi_need(fhi_in *s, size_t n)
         memmove(s->buf, s->buf + s->at, s->end - s->at);
         s->end -= s->at;
         s->at = 0;
-        s->end += stat_read(s->buf + s->end, FHI_IN - s->end, s->f);
+        size_t room = FHI_IN - s->end;
+        if (room > s->left)
+            room = s->left;
+        size_t got = stat_read(s->buf + s->end, room, s->f);
+        s->end += got;
+        s->left -= got;
         if (s->end < n)
             return NULL;
     }
@@ -288,9 +295,11 @@ static const unsigned char *fhi_alpha(const unsigned char *s,
     return s;
 }
 
-static int fhi_load(img_t **out, FILE *f, const char *path, int max_h)
+/* The picture starts where f is and is `size` bytes long.  f stays open. */
+static int fhi_load(img_t **out, FILE *f, size_t size, const char *path,
+                    int max_h)
 {
-    fhi_in in = {f, (unsigned char *)plat_alloc(FHI_IN), 0, 0};
+    fhi_in in = {f, (unsigned char *)plat_alloc(FHI_IN), 0, 0, size};
     const char *why = "out of memory";
     img_t *im = NULL;
     unsigned all = 255;
@@ -298,7 +307,6 @@ static int fhi_load(img_t **out, FILE *f, const char *path, int max_h)
     unsigned char *p;
     if (!in.buf)
         goto done;
-    setvbuf(f, NULL, _IONBF, 0);
     why = "bad file";
     if (!(p = fhi_need(&in, 12)) || memcmp(p, "FHI1", 4) != 0)
         goto done;
@@ -346,11 +354,118 @@ done:
     if (im)
         img_free(im);
     free(in.buf);
-    fclose(f);
     return why ? -1 : 0;
 }
 
 static int png_load(img_t **out, FILE *f, const char *path, int max_h);
+
+/* --- .pak ------------------------------------------------------------------
+ * All pictures of one folder in one file (img/chars.pak for img/chars/), so
+ * that the card is not searched for a file at every picture.  Written by
+ * convert_fh.py:
+ *   "FPK1", u32 count, u32 bytes of names
+ *   count x { u32 name, u32 offset, u32 size }, sorted by name without case
+ *   names, each ending in 0; then the .fhi files
+ * The file stays open.  A folder with a .pak is not searched for loose files. */
+#define PAKS 24
+
+typedef struct {
+    char path[300];
+    FILE *f;                    /* NULL: there is no such .pak */
+    uint32_t count, *ent;
+    char *names;
+} pak_t;
+
+static pak_t g_pak[PAKS];
+static int g_paks;
+
+static FILE *pak_fopen(const char *path)
+{
+    FILE *f = stat_open(path);
+    if (f)
+        setvbuf(f, NULL, _IONBF, 0);
+    return f;
+}
+
+static pak_t *pak_get(const char *path)
+{
+    for (int i = 0; i < g_paks; i++)
+        if (strcmp(g_pak[i].path, path) == 0)
+            return g_pak[i].f ? &g_pak[i] : NULL;
+    if (g_paks == PAKS || strlen(path) >= sizeof(g_pak[0].path))
+        return NULL;
+    pak_t *p = &g_pak[g_paks++];
+    strcpy(p->path, path);
+    FILE *f = pak_fopen(path);
+    if (!f)
+        return NULL;
+    uint32_t h[3];
+    if (stat_read(h, 12, f) == 12 && memcmp(h, "FPK1", 4) == 0 &&
+        h[1] < 100000 && h[2] < 4000000) {
+        size_t table = (size_t)h[1] * 12;
+        unsigned char *b = (unsigned char *)plat_alloc(table + h[2] + 1);
+        if (b && stat_read(b, table + h[2], f) == table + h[2]) {
+            b[table + h[2]] = 0;
+            p->f = f;
+            p->count = h[1];
+            p->ent = (uint32_t *)(void *)b;
+            p->names = (char *)b + table;
+            for (uint32_t i = 0; i < p->count; i++)
+                if (p->ent[i * 3] >= h[2])
+                    p->ent[i * 3] = h[2];   /* the empty name */
+            return p;
+        }
+        free(b);
+    }
+    plat_log("pak: FAILED %s", path);
+    fclose(f);
+    g_paks--;                   /* no memory, maybe: try again next time */
+    return NULL;
+}
+
+/* .../img/chars/Name.png is "Name" in .../img/chars.pak.  Returns 0 when that
+ * .pak does not exist, otherwise 1 with the result in *rc. */
+static int pak_load(img_t **out, const char *path, int max_h, int *rc)
+{
+    char file[300], name[256];
+    const char *slash = strrchr(path, '/');
+    size_t n = strlen(path);
+    if (!slash || n < 4 || strcmp(path + n - 4, ".png") != 0 ||
+        (size_t)(slash - path) + 5 > sizeof(file) ||
+        n - (size_t)(slash - path) > sizeof(name))
+        return 0;
+    snprintf(file, sizeof(file), "%.*s.pak", (int)(slash - path), path);
+    snprintf(name, sizeof(name), "%.*s", (int)(path + n - 4 - (slash + 1)),
+             slash + 1);
+    pak_t *p = pak_get(file);
+    if (!p)
+        return 0;
+    uint32_t lo = 0, hi = p->count;
+    while (lo < hi) {
+        uint32_t mid = (lo + hi) / 2;
+        const uint32_t *e = p->ent + mid * 3;
+        int c = strcasecmp(name, p->names + e[0]);
+        if (c < 0) {
+            hi = mid;
+        } else if (c > 0) {
+            lo = mid + 1;
+        } else {
+            /* After the console has slept the open file may be dead. */
+            if (fseek(p->f, (long)e[1], SEEK_SET) != 0 || fgetc(p->f) != 'F') {
+                FILE *f = pak_fopen(file);
+                if (f) {
+                    fclose(p->f);
+                    p->f = f;
+                }
+            }
+            *rc = fseek(p->f, (long)e[1], SEEK_SET) != 0
+                      ? -1 : fhi_load(out, p->f, e[2], path, max_h);
+            return 1;
+        }
+    }
+    *rc = IMG_MISSING;
+    return 1;
+}
 
 static int load_any(img_t **out, const char *path, int max_h, int quiet)
 {
@@ -359,19 +474,27 @@ static int load_any(img_t **out, const char *path, int max_h, int quiet)
     size_t n = strlen(path);
     FILE *f = NULL;
     int rc;
+    if (pak_load(out, path, max_h, &rc)) {
+        if (rc == IMG_MISSING && !quiet)
+            plat_log("png: cannot read %s", path);
+        goto loaded;
+    }
     if (n > 4 && n < sizeof(fhi) && strcmp(path + n - 4, ".png") == 0) {
         memcpy(fhi, path, n - 4);
         memcpy(fhi + n - 4, ".fhi", 5);
         f = stat_open(fhi);
     }
     if (f) {
-        rc = fhi_load(out, f, fhi, max_h);
+        setvbuf(f, NULL, _IONBF, 0);
+        rc = fhi_load(out, f, (size_t)-1, fhi, max_h);
+        fclose(f);
     } else {
         f = stat_open(path);
         if (!f && !quiet)
             plat_log("png: cannot read %s", path);
         rc = f ? png_load(out, f, path, max_h) : IMG_MISSING;
     }
+loaded:
     if (rc == 0) {
         g_stat.files++;
         g_stat.px += (unsigned)((*out)->w * (*out)->h);
@@ -968,3 +1091,15 @@ int img_save_png(const img_t *im, const char *path)
         plat_log("png write: failed: %s", path);
     return ok ? 0 : -1;
 }
+
+#ifndef __psp__
+void img_paks_drop(void)                /* for the PC test of damaged files */
+{
+    for (int i = 0; i < g_paks; i++)
+        if (g_pak[i].f) {
+            fclose(g_pak[i].f);
+            free(g_pak[i].ent);
+        }
+    g_paks = 0;
+}
+#endif
